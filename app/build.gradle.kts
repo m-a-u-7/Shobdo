@@ -7,7 +7,6 @@ plugins {
 android {
     namespace = "com.codepotro.borno.kiebord"
     compileSdk = 36
-    ndkVersion = "26.2.11394342"
 
     defaultConfig {
         applicationId = "com.codepotro.borno.kiebord"
@@ -29,6 +28,12 @@ android {
                 keyPassword = System.getenv("KEY_PASSWORD")
             }
         }
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
@@ -42,6 +47,7 @@ android {
             signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
         }
         debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
         }
     }
 

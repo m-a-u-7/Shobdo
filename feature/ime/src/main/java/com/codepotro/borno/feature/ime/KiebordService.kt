@@ -240,6 +240,7 @@ class KiebordService : InputMethodService() {
     }
 
     private fun ensureLanguagePackActive(layout: KeyboardLayoutDef) {
+        if (!NativeEngine.isAvailable()) return
         val pack = languagePackRepo.getPackForLayout(layout.id)
         if (pack != null) {
             val dictFile = languagePackRepo.getDictionaryFile(pack.id)
