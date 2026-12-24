@@ -12,13 +12,13 @@ class PredefinedLayoutsTest {
     @Test
     fun testLayoutDisplayNames() {
         assertEquals("English", PredefinedLayouts.displayName("en_qwerty"))
-        assertEquals("জাতীয় (BSTI)", PredefinedLayouts.displayName("bn_national"))
-        assertEquals("বর্ণ ফোনেটিক", PredefinedLayouts.displayName("bn_borno"))
-        assertEquals("অভ্র", PredefinedLayouts.displayName("bn_avro"))
+        assertEquals("বাংলা (Ridmik)", PredefinedLayouts.displayName("bn_national"))
+        assertEquals("Banglish", PredefinedLayouts.displayName("bn_borno"))
+        assertEquals("Banglish", PredefinedLayouts.displayName("bn_avro"))
         assertEquals("প্রভাত", PredefinedLayouts.displayName("bn_probhat"))
         assertEquals("Arabic", PredefinedLayouts.displayName("ar_arabic"))
-        assertEquals("বর্ণ ইজি", PredefinedLayouts.displayName("bn_easy"))
-        assertEquals("বর্ণ ইজি", PredefinedLayouts.displayName("borno_easy"))
+        assertEquals("বাংলা (সহজ)", PredefinedLayouts.displayName("bn_easy"))
+        assertEquals("বাংলা (সহজ)", PredefinedLayouts.displayName("borno_easy"))
         assertEquals("Number Pad", PredefinedLayouts.displayName("num_extended"))
         assertEquals("123", PredefinedLayouts.displayName("num_normal"))
         assertEquals("Date & Time", PredefinedLayouts.displayName("num_datetime"))
@@ -30,7 +30,7 @@ class PredefinedLayoutsTest {
     fun testBengaliBornoEasyLayoutResolution() {
         val layout = PredefinedLayouts.fromId("bn_easy")
         assertEquals("bn_easy", layout.id)
-        assertEquals("বর্ণ ইজি", layout.name)
+        assertEquals("বাংলা (সহজ)", layout.name)
         assertEquals(6, layout.rows.size)
 
         // Row 0: Vowels (11 keys)

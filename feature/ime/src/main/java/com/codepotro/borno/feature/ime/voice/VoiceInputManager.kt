@@ -12,9 +12,14 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
+import com.codepotro.borno.data.prefs.KiebordPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -27,22 +32,37 @@ sealed class VoiceInputState {
 }
 
 /**
- * Manages Google Speech Recognizer lifecycle, continuous listening, locale mapping,
- * and input connection text streaming.
+ * Manages voice typing lifecycle for both Google Speech Recognizer and Gemini Live,
+ * handling permissions, continuous listening, locale mapping, and text streaming.
  */
 class VoiceInputManager(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var speechRecognizer: SpeechRecognizer? = null
+    private val geminiEngine = GeminiLiveVoiceEngine(context)
 
     private val _state = MutableStateFlow<VoiceInputState>(VoiceInputState.Idle)
     val state: StateFlow<VoiceInputState> = _state.asStateFlow()
 
     var onPartialResult: ((String) -> Unit)? = null
+        set(value) {
+            field = value
+            geminiEngine.onPartialResult = value
+        }
     var onFinalResult: ((String) -> Unit)? = null
+        set(value) {
+            field = value
+            geminiEngine.onFinalResult = value
+        }
     var onSpeechDismissed: (() -> Unit)? = null
+        set(value) {
+            field = value
+            geminiEngine.onSpeechDismissed = value
+        }
 
     private var isListeningActive = false
+    private var activeProvider = KiebordPreferences.VOICE_PROVIDER_GOOGLE
     private var currentLanguage = "en"
     private var currentIntent: Intent? = null
     private var activeSessionId: Long = 0L
@@ -52,10 +72,17 @@ class VoiceInputManager(private val context: Context) {
 
     init {
         activeManagerInstance = this
+        bridgeScope.launch {
+            geminiEngine.state.collect { geminiState ->
+                if (activeProvider == KiebordPreferences.VOICE_PROVIDER_GEMINI) {
+                    _state.value = geminiState
+                }
+            }
+        }
     }
 
     val isListening: Boolean
-        get() = isListeningActive
+        get() = isListeningActive || geminiEngine.isListening
 
     /**
      * Resolves the BCP-47 locale tag matching the current keyboard layout.
@@ -117,8 +144,12 @@ class VoiceInputManager(private val context: Context) {
         pendingErrorResetRunnable = null
     }
 
-    fun start(layoutLanguage: String) {
+    fun start(
+        layoutLanguage: String,
+        provider: String = KiebordPreferences.VOICE_PROVIDER_GOOGLE
+    ) {
         currentLanguage = layoutLanguage
+        activeProvider = provider
         cancelPendingCallbacks()
         lastEmittedPartial = ""
 
@@ -130,12 +161,24 @@ class VoiceInputManager(private val context: Context) {
         if (!hasPermission) {
             isPendingStart = true
             pendingLanguage = layoutLanguage
+            pendingProvider = provider
             val intent = Intent(context, VoicePermissionActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             }
             context.startActivity(intent)
             return
         }
+
+        if (provider == KiebordPreferences.VOICE_PROVIDER_GEMINI) {
+            stopGoogleRecognizerOnly()
+            geminiEngine.onPartialResult = onPartialResult
+            geminiEngine.onFinalResult = onFinalResult
+            geminiEngine.onSpeechDismissed = onSpeechDismissed
+            geminiEngine.start(layoutLanguage)
+            return
+        }
+
+        geminiEngine.stop()
 
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             _state.value = VoiceInputState.Error("Speech recognition not available")
@@ -320,8 +363,32 @@ class VoiceInputManager(private val context: Context) {
         }
     }
 
+    private fun stopGoogleRecognizerOnly() {
+        isListeningActive = false
+        activeSessionId++
+        lastEmittedPartial = ""
+        cancelPendingCallbacks()
+        val cleanup: () -> Unit = {
+            try {
+                speechRecognizer?.stopListening()
+                speechRecognizer?.cancel()
+                speechRecognizer?.destroy()
+                speechRecognizer = null
+            } catch (_: Exception) {}
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cleanup()
+        } else {
+            mainHandler.post(cleanup)
+        }
+    }
+
     fun stop() {
-        if (!isListeningActive && _state.value is VoiceInputState.Idle && speechRecognizer == null) return
+        val wasGeminiActive = geminiEngine.isListening || activeProvider == KiebordPreferences.VOICE_PROVIDER_GEMINI
+        if (!isListeningActive && !wasGeminiActive && _state.value is VoiceInputState.Idle && speechRecognizer == null) {
+            return
+        }
+        geminiEngine.stop()
         isListeningActive = false
         activeSessionId++
         lastEmittedPartial = ""
@@ -344,6 +411,7 @@ class VoiceInputManager(private val context: Context) {
     }
 
     fun destroy() {
+        geminiEngine.destroy()
         stop()
         if (activeManagerInstance === this) {
             activeManagerInstance = null
@@ -360,11 +428,12 @@ class VoiceInputManager(private val context: Context) {
 
         private var isPendingStart = false
         private var pendingLanguage = "en"
+        private var pendingProvider = KiebordPreferences.VOICE_PROVIDER_GOOGLE
 
         fun onPermissionResult(granted: Boolean) {
             if (granted && isPendingStart) {
                 isPendingStart = false
-                activeManagerInstance?.start(pendingLanguage)
+                activeManagerInstance?.start(pendingLanguage, pendingProvider)
             } else {
                 isPendingStart = false
             }

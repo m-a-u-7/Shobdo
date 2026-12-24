@@ -68,6 +68,7 @@ fun CorrectionsSuggestionsScreen(
     onUpdateRemoveSpaceBeforePunctuation: (Boolean) -> Unit = {},
     onUpdateSuggestionBarMode: (String) -> Unit = {},
     onUpdateEmojiSuggestions: (Boolean) -> Unit = {},
+    onUpdateAiSuggestionsEnabled: (Boolean) -> Unit = {},
     onBack: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
@@ -189,8 +190,16 @@ fun CorrectionsSuggestionsScreen(
                     title = "Emoji Suggestions",
                     subtitle = "Show matching emoji candidates while typing",
                     checked = preferences.emojiSuggestions,
-                    position = GroupPosition.BOTTOM,
+                    position = GroupPosition.MIDDLE,
                     onCheckedChange = onUpdateEmojiSuggestions
+                )
+
+                SettingsToggleItem(
+                    title = "AI Suggestions (Gemini)",
+                    subtitle = "Smart multilingual, Bengali phonetic & punctuation suggestions via Gemini 3.5 Flash-Lite (disabled in password fields)",
+                    checked = preferences.aiSuggestionsEnabled,
+                    position = GroupPosition.BOTTOM,
+                    onCheckedChange = onUpdateAiSuggestionsEnabled
                 )
             }
         }
@@ -219,12 +228,12 @@ fun CorrectionsSuggestionsScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        SettingsCategoryHeader(title = "Borno Phonetic")
+        SettingsCategoryHeader(title = "Banglish (Smart Phonetic)")
 
         SettingsGroup(modifier = Modifier.padding(horizontal = 16.dp)) {
             SettingsToggleItem(
-                title = "Show Proximity Suggestions in Borno Phonetic Layout",
-                subtitle = "Suggest dictionary words and proximity corrections while typing in Borno Phonetic",
+                title = "Show Smart Phonetic Suggestions",
+                subtitle = "Suggest dictionary words, Banglish typo fixes, and proximity corrections",
                 checked = preferences.bengaliSmartPhonetic,
                 position = GroupPosition.TOP,
                 onCheckedChange = onUpdateBengaliSmartPhonetic
@@ -232,7 +241,7 @@ fun CorrectionsSuggestionsScreen(
 
             SettingsToggleItem(
                 title = "Show English Input Candidate",
-                subtitle = "Display raw typed English word as first candidate in Borno Phonetic layout",
+                subtitle = "Display raw typed English word as a candidate in Banglish layout",
                 checked = preferences.bengaliShowRawInputCandidate,
                 position = GroupPosition.MIDDLE,
                 onCheckedChange = onUpdateBengaliShowRawInputCandidate

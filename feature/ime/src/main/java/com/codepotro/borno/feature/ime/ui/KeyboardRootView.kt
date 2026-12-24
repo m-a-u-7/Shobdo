@@ -1462,6 +1462,20 @@ fun KeyboardRootView(
                     if (voiceInputState is VoiceInputState.Listening) {
                         VoiceTypingCenterBar(
                             statusText = voiceInputState.statusText,
+                            rmsDb = voiceInputState.rmsDb,
+                            isError = false,
+                            scaleFactor = scaleFactor,
+                            colorScheme = colorScheme,
+                            onClick = onDismissVoiceTyping,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                    } else if (voiceInputState is VoiceInputState.Error) {
+                        VoiceTypingCenterBar(
+                            statusText = voiceInputState.message,
+                            rmsDb = 0f,
+                            isError = true,
                             scaleFactor = scaleFactor,
                             colorScheme = colorScheme,
                             onClick = onDismissVoiceTyping,
@@ -3444,6 +3458,8 @@ fun GestureTrailOverlay(
 @Composable
 private fun VoiceTypingCenterBar(
     statusText: String,
+    rmsDb: Float = 0f,
+    isError: Boolean = false,
     scaleFactor: Float,
     colorScheme: KeyboardColorScheme,
     onClick: () -> Unit,
@@ -3459,6 +3475,8 @@ private fun VoiceTypingCenterBar(
         ),
         label = "DotScale"
     )
+    val voiceBoost = ((rmsDb.coerceIn(0f, 10f)) / 10f) * 0.45f
+    val contentTint = if (isError) Color(0xFFEF5350) else colorScheme.accentColor
 
     Row(
         modifier = modifier
@@ -3468,60 +3486,64 @@ private fun VoiceTypingCenterBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        // Fixed-width indicator container so pulsating dots never shift the text
-        Box(
-            modifier = Modifier.width((30 * scaleFactor).dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy((4 * scaleFactor).dp)
+        if (!isError) {
+            // Fixed-width indicator container so pulsating dots never shift the text
+            Box(
+                modifier = Modifier.width((30 * scaleFactor).dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size((6 * scaleFactor).dp)
-                        .graphicsLayer {
-                            scaleX = dotScale
-                            scaleY = dotScale
-                        }
-                        .clip(CircleShape)
-                        .background(colorScheme.accentColor)
-                )
-                Box(
-                    modifier = Modifier
-                        .size((8 * scaleFactor).dp)
-                        .graphicsLayer {
-                            val s = 2.05f - dotScale
-                            scaleX = s
-                            scaleY = s
-                        }
-                        .clip(CircleShape)
-                        .background(colorScheme.accentColor)
-                )
-                Box(
-                    modifier = Modifier
-                        .size((6 * scaleFactor).dp)
-                        .graphicsLayer {
-                            scaleX = dotScale
-                            scaleY = dotScale
-                        }
-                        .clip(CircleShape)
-                        .background(colorScheme.accentColor)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy((4 * scaleFactor).dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size((6 * scaleFactor).dp)
+                            .graphicsLayer {
+                                val s = dotScale + voiceBoost * 0.7f
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(contentTint)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size((8 * scaleFactor).dp)
+                            .graphicsLayer {
+                                val s = (2.05f - dotScale) + voiceBoost
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(contentTint)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size((6 * scaleFactor).dp)
+                            .graphicsLayer {
+                                val s = dotScale + voiceBoost * 0.7f
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(contentTint)
+                    )
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.width((8 * scaleFactor).dp))
+            Spacer(modifier = Modifier.width((8 * scaleFactor).dp))
+        }
 
         // Stable text container so text start position remains identical
         Box(
             modifier = Modifier.widthIn(min = (100 * scaleFactor).dp),
-            contentAlignment = Alignment.CenterStart
+            contentAlignment = if (isError) Alignment.Center else Alignment.CenterStart
         ) {
             Text(
                 text = statusText,
-                color = colorScheme.accentColor,
-                fontSize = (15 * scaleFactor).coerceIn(12f, 17f).sp,
+                color = contentTint,
+                fontSize = (if (isError) 12.5f else 15f).let { it * scaleFactor }.coerceIn(11f, 17f).sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

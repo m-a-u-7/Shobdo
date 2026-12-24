@@ -2,4 +2,14 @@
     <string name="app_name">Kiebord</string>
     <string name="ime_name">Kiebord</string>
     <string name="ime_settings">Kiebord Settings</string>
+    <string name="cloud_sync_section_title">Cloud Sync</string>
+    <string name="cloud_sync_card_title">Personal Dictionary Cloud Sync</string>
+    <string name="cloud_sync_signed_out_subtitle">Sign in with Google to securely back up and restore your custom words and shortcuts.</string>
+    <string name="cloud_sync_sign_in_button">Sign in with Google</string>
+    <string name="cloud_sync_signing_in">Signing in…</string>
+    <string name="cloud_sync_backup_button">Back Up</string>
+    <string name="cloud_sync_restore_button">Restore</string>
+    <string name="cloud_sync_sign_out_button">Sign Out</string>
+    <string name="cloud_sync_status_syncing">Syncing…</string>
+    <string name="cloud_sync_status_error">Sync error</string>
 </resources>

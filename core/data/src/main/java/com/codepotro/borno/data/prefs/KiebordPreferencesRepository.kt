@@ -224,6 +224,7 @@ class KiebordPreferencesRepository private constructor(
         val TRADITIONAL_MODE = booleanPreferencesKey("pref_traditional_mode")
         val SUGGESTION_BAR_MODE = stringPreferencesKey("pref_suggestion_bar_mode")
         val EMOJI_SUGGESTIONS = booleanPreferencesKey("pref_emoji_suggestions")
+        val AI_SUGGESTIONS_ENABLED = booleanPreferencesKey("pref_ai_suggestions_enabled")
 
         val PINNED_TOOLS = stringPreferencesKey("pref_pinned_tools")
         val DRAWER_TOOLS = stringPreferencesKey("pref_drawer_tools")
@@ -307,21 +308,18 @@ class KiebordPreferencesRepository private constructor(
                 volumeKeyGesturesEnabled = prefs[PreferencesKeys.VOLUME_KEY_GESTURES_ENABLED] ?: false,
                 volumeKeyGestureAction = prefs[PreferencesKeys.VOLUME_KEY_GESTURE_ACTION] ?: KiebordPreferences.VOLUME_ACTION_MOVE_CURSOR,
 
-                primaryLayoutId = prefs[PreferencesKeys.PRIMARY_LAYOUT_ID] ?: KiebordPreferences.LAYOUT_EN_QWERTY,
+                primaryLayoutId = normalizeLayoutId(prefs[PreferencesKeys.PRIMARY_LAYOUT_ID] ?: KiebordPreferences.LAYOUT_EN_QWERTY),
                 enabledLayoutIds = run {
-                    val rawSet = prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: linkedSetOf(
-                        KiebordPreferences.LAYOUT_EN_QWERTY,
-                        KiebordPreferences.LAYOUT_BN_BORNO,
-                        KiebordPreferences.LAYOUT_BN_NATIONAL
-                    )
+                    val rawSet = prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: DEFAULT_ENABLED_LAYOUT_IDS
                     val orderRaw = prefs[PreferencesKeys.ENABLED_LAYOUT_ORDER]
-                    if (!orderRaw.isNullOrBlank()) {
+                    val orderedRaw = if (!orderRaw.isNullOrBlank()) {
                         val ordered = orderRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() && it in rawSet }
                         val remaining = rawSet.filter { it !in ordered }
                         LinkedHashSet(ordered + remaining)
                     } else {
                         rawSet
                     }
+                    normalizeEnabledLayoutIds(orderedRaw)
                 },
 
                 suggestionsEnabled = prefs[PreferencesKeys.SUGGESTIONS_ENABLED] ?: true,
@@ -348,6 +346,7 @@ class KiebordPreferencesRepository private constructor(
                 traditionalMode = prefs[PreferencesKeys.TRADITIONAL_MODE] ?: false,
                 suggestionBarMode = prefs[PreferencesKeys.SUGGESTION_BAR_MODE] ?: KiebordPreferences.SUGGESTION_BAR_MODE_SCROLLABLE,
                 emojiSuggestions = prefs[PreferencesKeys.EMOJI_SUGGESTIONS] ?: true,
+                aiSuggestionsEnabled = prefs[PreferencesKeys.AI_SUGGESTIONS_ENABLED] ?: true,
 
                 pinnedTools = run {
                     val defaultPinned = listOf("EMOJI", "TEXT_EDIT", "NUMBER_PAD", "CLIPBOARD", "SETTINGS")
@@ -578,36 +577,30 @@ class KiebordPreferencesRepository private constructor(
 
     // Layout mutators
     suspend fun updatePrimaryLayoutId(layoutId: String) {
+        val normalizedId = normalizeLayoutId(layoutId)
         context.kiebordDataStore.edit { prefs ->
-            prefs[PreferencesKeys.PRIMARY_LAYOUT_ID] = layoutId
-            val currentEnabled = prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: linkedSetOf(
-                KiebordPreferences.LAYOUT_EN_QWERTY,
-                KiebordPreferences.LAYOUT_BN_BORNO,
-                KiebordPreferences.LAYOUT_BN_NATIONAL
-            )
-            if (!currentEnabled.contains(layoutId)) {
-                prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] = currentEnabled + layoutId
+            prefs[PreferencesKeys.PRIMARY_LAYOUT_ID] = normalizedId
+            val currentEnabled = normalizeEnabledLayoutIds(prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: DEFAULT_ENABLED_LAYOUT_IDS)
+            if (!currentEnabled.contains(normalizedId)) {
+                prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] = currentEnabled + normalizedId
             }
         }
     }
 
     suspend fun toggleLayoutEnabled(layoutId: String, enabled: Boolean) {
+        val normalizedId = normalizeLayoutId(layoutId)
         context.kiebordDataStore.edit { prefs ->
-            val currentEnabled = (prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: linkedSetOf(
-                KiebordPreferences.LAYOUT_EN_QWERTY,
-                KiebordPreferences.LAYOUT_BN_BORNO,
-                KiebordPreferences.LAYOUT_BN_NATIONAL
-            )).toMutableSet()
+            val currentEnabled = normalizeEnabledLayoutIds(prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: DEFAULT_ENABLED_LAYOUT_IDS).toMutableSet()
 
             if (enabled) {
-                currentEnabled.add(layoutId)
+                currentEnabled.add(normalizedId)
             } else {
                 // Ensure at least one layout is enabled
                 if (currentEnabled.size > 1) {
-                    currentEnabled.remove(layoutId)
+                    currentEnabled.remove(normalizedId)
                     // If primary was removed, point primary to the first available layout
-                    val primary = prefs[PreferencesKeys.PRIMARY_LAYOUT_ID]
-                    if (primary == layoutId) {
+                    val primary = prefs[PreferencesKeys.PRIMARY_LAYOUT_ID]?.let { normalizeLayoutId(it) }
+                    if (primary == normalizedId) {
                         prefs[PreferencesKeys.PRIMARY_LAYOUT_ID] = currentEnabled.first()
                     }
                 }
@@ -640,11 +633,7 @@ class KiebordPreferencesRepository private constructor(
         if (layoutIds.isEmpty()) return
         val toRemove = layoutIds.toSet()
         context.kiebordDataStore.edit { prefs ->
-            val currentEnabled = (prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: linkedSetOf(
-                KiebordPreferences.LAYOUT_EN_QWERTY,
-                KiebordPreferences.LAYOUT_BN_BORNO,
-                KiebordPreferences.LAYOUT_BN_NATIONAL
-            )).toMutableSet()
+            val currentEnabled = normalizeEnabledLayoutIds(prefs[PreferencesKeys.ENABLED_LAYOUT_IDS] ?: DEFAULT_ENABLED_LAYOUT_IDS).toMutableSet()
 
             val changed = currentEnabled.removeAll(toRemove)
             if (currentEnabled.isEmpty()) {
@@ -775,6 +764,10 @@ class KiebordPreferencesRepository private constructor(
         context.kiebordDataStore.edit { it[PreferencesKeys.EMOJI_SUGGESTIONS] = enabled }
     }
 
+    suspend fun updateAiSuggestionsEnabled(enabled: Boolean) {
+        context.kiebordDataStore.edit { it[PreferencesKeys.AI_SUGGESTIONS_ENABLED] = enabled }
+    }
+
     suspend fun updateToolbarTools(pinned: List<String>, drawer: List<String>) {
         val coreActionNames = listOf(
             "EMOJI", "TEXT_EDIT", "NUMBER_PAD", "CLIPBOARD", "SETTINGS", "THEME_TOGGLE", "RESIZER", "FLOATING",
@@ -815,9 +808,10 @@ class KiebordPreferencesRepository private constructor(
     suspend fun updateOnboardingLayouts(enabledLayouts: Set<String>, primaryLayoutId: String) {
         if (enabledLayouts.isEmpty()) return
         context.kiebordDataStore.edit { prefs ->
-            val sanitizedEnabled = enabledLayouts.toMutableSet()
-            val resolvedPrimary = if (primaryLayoutId in sanitizedEnabled) {
-                primaryLayoutId
+            val sanitizedEnabled = normalizeEnabledLayoutIds(enabledLayouts).toMutableSet()
+            val normalizedPrimary = normalizeLayoutId(primaryLayoutId)
+            val resolvedPrimary = if (normalizedPrimary in sanitizedEnabled) {
+                normalizedPrimary
             } else {
                 sanitizedEnabled.first()
             }
@@ -905,6 +899,33 @@ class KiebordPreferencesRepository private constructor(
         private const val RUNTIME_PREFS_NAME = "kiebord_runtime"
         private const val KEY_MIGRATED_SETTINGS_TO_DE = "migrated_settings_to_de"
         private const val KEY_MIGRATED_RUNTIME_TO_DE = "migrated_runtime_to_de"
+
+        private val DEFAULT_ENABLED_LAYOUT_IDS: Set<String> = linkedSetOf(
+            KiebordPreferences.LAYOUT_EN_QWERTY,
+            KiebordPreferences.LAYOUT_BN_BORNO,
+            KiebordPreferences.LAYOUT_BN_EASY,
+            KiebordPreferences.LAYOUT_BN_NATIONAL
+        )
+
+        private fun normalizeLayoutId(layoutId: String): String {
+            return when (layoutId) {
+                KiebordPreferences.LAYOUT_BN_AVRO -> KiebordPreferences.LAYOUT_BN_BORNO
+                "bn_national_2004", "bn_national_plus" -> KiebordPreferences.LAYOUT_BN_NATIONAL
+                else -> layoutId
+            }
+        }
+
+        private fun normalizeEnabledLayoutIds(ids: Set<String>): Set<String> {
+            val normalized = LinkedHashSet<String>(ids.size)
+            for (id in ids) {
+                if (id == KiebordPreferences.LAYOUT_BN_PROBHAT) continue
+                normalized.add(normalizeLayoutId(id))
+            }
+            if (normalized.isEmpty()) {
+                normalized.add(KiebordPreferences.LAYOUT_BN_EASY)
+            }
+            return normalized
+        }
 
         @Volatile
         private var INSTANCE: KiebordPreferencesRepository? = null

@@ -1,4 +1,4 @@
-﻿package com.codepotro.borno.kiebord.ui.settings
+package com.codepotro.borno.kiebord.ui.settings
 
 import android.net.Uri
 import android.widget.Toast
@@ -279,6 +279,10 @@ fun BackupRestoreScreen(
             .padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
         Spacer(modifier = Modifier.height(4.dp))
+
+        CloudSyncSection(personalDictionaryRepo = personalDictionaryRepo)
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         SettingsCategoryHeader(title = "Borno Keyboard")
 

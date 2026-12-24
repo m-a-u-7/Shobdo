@@ -55,6 +55,7 @@ data class KiebordPreferences(
     val enabledLayoutIds: Set<String> = linkedSetOf(
         LAYOUT_EN_QWERTY,
         LAYOUT_BN_BORNO,
+        LAYOUT_BN_EASY,
         LAYOUT_BN_NATIONAL
     ),
 
@@ -78,6 +79,7 @@ data class KiebordPreferences(
     val traditionalMode: Boolean = false,
     val suggestionBarMode: String = SUGGESTION_BAR_MODE_SCROLLABLE,
     val emojiSuggestions: Boolean = true,
+    val aiSuggestionsEnabled: Boolean = true,
 
     // Toolbar rearrangement persistence
     val pinnedTools: List<String> = listOf("EMOJI", "TEXT_EDIT", "NUMBER_PAD", "CLIPBOARD", "SETTINGS"),
@@ -126,6 +128,7 @@ data class KiebordPreferences(
 
     companion object {
         const val VOICE_PROVIDER_GOOGLE = "google"
+        const val VOICE_PROVIDER_GEMINI = "gemini"
 
         const val THEME_DEFAULT_DARK = "default_dark"
         const val THEME_AMOLED_BLACK = "amoled_black"

@@ -1,4 +1,4 @@
-﻿package com.codepotro.borno.kiebord.ui.settings
+package com.codepotro.borno.kiebord.ui.settings
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -103,6 +103,14 @@ fun VoiceTypingScreen(
             )
 
             SettingsRadioOption(
+                title = "Gemini Live",
+                subtitle = "Real-time Gemini Live speech-to-text with natural multilingual streaming",
+                selected = preferences.voiceTypingProvider == KiebordPreferences.VOICE_PROVIDER_GEMINI,
+                position = GroupPosition.MIDDLE,
+                onSelect = { onUpdateVoiceTypingProvider(KiebordPreferences.VOICE_PROVIDER_GEMINI) }
+            )
+
+            SettingsRadioOption(
                 title = "Offline models (Coming Soon)",
                 subtitle = "",
                 selected = false,
@@ -111,6 +119,24 @@ fun VoiceTypingScreen(
                     // Coming soon notice
                 }
             )
+        }
+
+        if (preferences.voiceTypingProvider == KiebordPreferences.VOICE_PROVIDER_GEMINI) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.activeCardBg),
+                border = BorderStroke(1.dp, colors.activeCardBorder)
+            ) {
+                Text(
+                    text = "Gemini Live streams microphone audio directly in real time via Firebase AI Logic with no API key required. Internet connection is needed.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = colors.activeCardSubtext,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(20.dp))

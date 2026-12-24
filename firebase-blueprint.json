@@ -1,0 +1,47 @@
+{
+  "entities": {
+    "PersonalDictionaryCloudEntry": {
+      "title": "Personal Dictionary Cloud Entry",
+      "description": "A user-owned custom word or shortcut-to-text expansion synced to Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "word": {
+          "type": "string",
+          "description": "Custom word or expanded phrase (1-500 chars)."
+        },
+        "shortcut": {
+          "type": "string",
+          "description": "Optional lowercase shortcut trigger sequence (max 100 chars). Omitted when unset."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["all", "bn", "en"],
+          "description": "Target keyboard layout language code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on creation via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on writes via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "word", "language", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/personal_dictionary/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/PersonalDictionaryCloudEntry"
+      },
+      "description": "Per-user cloud backup of personal dictionary words and shortcuts."
+    }
+  }
+}

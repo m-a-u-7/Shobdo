@@ -45,17 +45,17 @@ open class GenericTransliterationManager(
         if (!customChoice.isNullOrEmpty()) {
             return customChoice
         }
-        if (!NativeEngine.isAvailable()) return raw
+        if (!NativeEngine.isTransliterationAvailable(layoutId)) return raw
         val target = if (isAutoCorrectEnabled && (layoutId == "bn_borno" || layoutId == "bn_avro")) {
             PhoneticAutoCorrect.lookup(raw) ?: raw
         } else {
             raw
         }
-        return NativeEngine.transliterate(layoutId, target)
+        return NativeEngine.transliterateSafe(layoutId, target)
     }
 
     override fun handleCharacter(char: String): Boolean {
-        if (!NativeEngine.isAvailable()) {
+        if (!NativeEngine.isTransliterationAvailable(layoutId)) {
             return false
         }
 
@@ -119,6 +119,23 @@ open class GenericTransliterationManager(
         buffer.append(text)
         cachedTransliteration = text
         isTransliterationDirty = false
+    }
+
+    /**
+     * Restores a raw Latin composing buffer after undoing an auto-correction via Backspace.
+     */
+    fun restoreRawInput(raw: String) {
+        val ic = inputConnectionProvider() ?: return
+        buffer.clear()
+        buffer.append(raw)
+        val literal = if (NativeEngine.isTransliterationAvailable(layoutId)) {
+            NativeEngine.transliterateSafe(layoutId, raw)
+        } else {
+            raw
+        }
+        cachedTransliteration = literal
+        isTransliterationDirty = false
+        ic.setComposingText(literal, 1)
     }
 
     override fun finishComposing() {

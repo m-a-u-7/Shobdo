@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         lifecycleScope.launch(Dispatchers.IO) {
             LayoutRepository.getInstance(applicationContext).preload()
         }
@@ -775,6 +776,9 @@ fun KiebordSettingsApp(
                             },
                             onUpdateEmojiSuggestions = { enabled ->
                                 scope.launch { preferencesRepo.updateEmojiSuggestions(enabled) }
+                            },
+                            onUpdateAiSuggestionsEnabled = { enabled ->
+                                scope.launch { preferencesRepo.updateAiSuggestionsEnabled(enabled) }
                             },
                             onBack = navigateBack
                         )

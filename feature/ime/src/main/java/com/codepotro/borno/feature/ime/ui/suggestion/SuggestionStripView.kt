@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,7 +49,8 @@ data class SuggestionCandidate(
     val isPrimary: Boolean = false,
     val rawInput: String? = null,
     val isLearned: Boolean = false,
-    val isEmoji: Boolean = false
+    val isEmoji: Boolean = false,
+    val isEnglishOverride: Boolean = false
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -238,17 +240,19 @@ fun SuggestionStripView(
                     candidates.forEachIndexed { index, candidate ->
                         key(candidate.text) {
                             val isPrimary = candidate.isPrimary
-                            val isRaw = candidate.rawInput != null && candidate.text == candidate.rawInput
+                            val isPunct = candidate.text.length <= 2 && candidate.text.all { it in "।.,?!:;-…" }
+                            val isEnOverride = candidate.isEnglishOverride && !isPrimary
                             val hasLongClickAction = onCandidateLongClick != null &&
                                     candidate.text.isNotBlank() &&
+                                    !isPunct &&
                                     !com.codepotro.borno.feature.ime.ui.emoji.EmojiSearchCatalog.isEmoji(candidate.text)
 
-                            if (index > 0) {
+                            if (index > 0 && !isPunct && !isPrimary) {
                                 Box(
                                     modifier = Modifier
                                         .height(dividerHeight)
                                         .width(1.dp)
-                                        .background(colorScheme.effectiveToolbarForeground.copy(alpha = 0.15f))
+                                        .background(colorScheme.effectiveToolbarForeground.copy(alpha = 0.14f))
                                 )
                             }
 
@@ -261,19 +265,44 @@ fun SuggestionStripView(
                                 Modifier.clickable { onCandidateClick(candidate) }
                             }
 
+                            val pillBg = when {
+                                isPrimary -> colorScheme.accentColor.copy(alpha = 0.15f)
+                                isPunct -> colorScheme.effectiveToolbarForeground.copy(alpha = 0.09f)
+                                isEnOverride -> colorScheme.accentColor.copy(alpha = 0.08f)
+                                else -> null
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(cornerRadius))
+                                    .padding(
+                                        horizontal = if (isPrimary || isPunct || isEnOverride) 3.dp else 0.dp,
+                                        vertical = if (isPrimary || isPunct || isEnOverride) 3.dp else 0.dp
+                                    )
+                                    .widthIn(min = if (isPunct) 40.dp else 0.dp)
+                                    .clip(RoundedCornerShape(if (isPunct) cornerRadius + 2.dp else cornerRadius))
+                                    .then(if (pillBg != null) Modifier.background(pillBg) else Modifier)
                                     .then(chipClickModifier)
-                                    .padding(horizontal = (12 * effectiveScale).coerceIn(6f, 16f).dp),
+                                    .padding(horizontal = if (isPunct) 10.dp else (12 * effectiveScale).coerceIn(8f, 16f).dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = candidate.text,
-                                    color = if (isPrimary) primaryTextColor else colorScheme.effectiveToolbarForeground,
-                                    fontSize = if (isPrimary) primaryFontSize else secondaryFontSize,
-                                    fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        isPrimary -> primaryTextColor
+                                        isEnOverride -> primaryTextColor.copy(alpha = 0.9f)
+                                        else -> colorScheme.effectiveToolbarForeground
+                                    },
+                                    fontSize = when {
+                                        isPunct -> (primaryFontSize.value + 1f).sp
+                                        isPrimary -> primaryFontSize
+                                        else -> secondaryFontSize
+                                    },
+                                    fontWeight = when {
+                                        isPrimary || isPunct -> FontWeight.SemiBold
+                                        isEnOverride -> FontWeight.Medium
+                                        else -> FontWeight.Normal
+                                    },
                                     fontFamily = fontFamily,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
@@ -296,18 +325,20 @@ fun SuggestionStripView(
                     visibleCandidates.forEachIndexed { index, candidate ->
                         key(candidate.text) {
                             val isPrimary = candidate.isPrimary
-                            val isRaw = candidate.rawInput != null && candidate.text == candidate.rawInput
+                            val isPunct = candidate.text.length <= 2 && candidate.text.all { it in "।.,?!:;-…" }
+                            val isEnOverride = candidate.isEnglishOverride && !isPrimary
                             val hasLongClickAction = onCandidateLongClick != null &&
                                     candidate.text.isNotBlank() &&
+                                    !isPunct &&
                                     !com.codepotro.borno.feature.ime.ui.emoji.EmojiSearchCatalog.isEmoji(candidate.text)
 
                             // Clean vertical divider between candidate slots
-                            if (index > 0) {
+                            if (index > 0 && !isPunct && !isPrimary) {
                                 Box(
                                     modifier = Modifier
                                         .height(dividerHeight)
                                         .width(1.dp)
-                                        .background(colorScheme.keyForeground.copy(alpha = 0.15f))
+                                        .background(colorScheme.keyForeground.copy(alpha = 0.14f))
                                 )
                             }
 
@@ -320,20 +351,44 @@ fun SuggestionStripView(
                                 Modifier.clickable { onCandidateClick(candidate) }
                             }
 
+                            val pillBg = when {
+                                isPrimary -> colorScheme.accentColor.copy(alpha = 0.15f)
+                                isPunct -> colorScheme.effectiveToolbarForeground.copy(alpha = 0.09f)
+                                isEnOverride -> colorScheme.accentColor.copy(alpha = 0.08f)
+                                else -> null
+                            }
+
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(cornerRadius))
+                                    .padding(
+                                        horizontal = if (isPrimary || isPunct || isEnOverride) 2.dp else 0.dp,
+                                        vertical = if (isPrimary || isPunct || isEnOverride) 3.dp else 0.dp
+                                    )
+                                    .clip(RoundedCornerShape(if (isPunct) cornerRadius + 2.dp else cornerRadius))
+                                    .then(if (pillBg != null) Modifier.background(pillBg) else Modifier)
                                     .then(chipClickModifier)
                                     .padding(horizontal = (4 * effectiveScale).coerceIn(2f, 6f).dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = candidate.text,
-                                    color = if (isPrimary) primaryTextColor else colorScheme.effectiveToolbarForeground,
-                                    fontSize = if (isPrimary) primaryFontSize else secondaryFontSize,
-                                    fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        isPrimary -> primaryTextColor
+                                        isEnOverride -> primaryTextColor.copy(alpha = 0.9f)
+                                        else -> colorScheme.effectiveToolbarForeground
+                                    },
+                                    fontSize = when {
+                                        isPunct -> (primaryFontSize.value + 1f).sp
+                                        isPrimary -> primaryFontSize
+                                        else -> secondaryFontSize
+                                    },
+                                    fontWeight = when {
+                                        isPrimary || isPunct -> FontWeight.SemiBold
+                                        isEnOverride -> FontWeight.Medium
+                                        else -> FontWeight.Normal
+                                    },
                                     fontFamily = fontFamily,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,

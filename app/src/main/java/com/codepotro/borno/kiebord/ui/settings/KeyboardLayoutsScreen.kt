@@ -158,37 +158,35 @@ fun KeyboardLayoutsScreen(
         listOf(
             LayoutCardData(
                 id = KiebordPreferences.LAYOUT_BN_BORNO,
-                name = "বর্ণ ফোনেটিক",
-                description = PredefinedLayouts.BengaliBorno.description ?: "(ami → আমি) with Enhanced Suggestions.",
+                name = "Banglish (Smart Phonetic)",
+                description = "বর্ণ ও অভ্র-এর সেরা সমন্বয়: দ্রুত টাইপিং, ভুল সংশোধন, ইংরেজি শব্দ ও AI সাজেশন।",
                 layoutDef = PredefinedLayouts.BengaliBorno
             ),
             LayoutCardData(
-                id = KiebordPreferences.LAYOUT_BN_NATIONAL,
-                name = "জাতীয় (BSTI)",
-                description = PredefinedLayouts.BengaliNational.description ?: "National BSTI layout",
-                layoutDef = PredefinedLayouts.BengaliNational
-            ),
-            LayoutCardData(
-                id = KiebordPreferences.LAYOUT_BN_AVRO,
-                name = "অভ্র ফোনেটিক",
-                description = PredefinedLayouts.BengaliAvro.description ?: "Popular Bangla Phonetic Layout by OmicronLab.",
-                layoutDef = PredefinedLayouts.BengaliAvro
-            ),
-            LayoutCardData(
                 id = KiebordPreferences.LAYOUT_BN_EASY,
-                name = "বর্ণ ইজি",
-                description = PredefinedLayouts.BengaliBornoEasy.description ?: "Easy 5-row alphabetical layout",
+                name = "বাংলা (সহজ • Gboard)",
+                description = "Gboard-এর মতো সহজ বর্ণানুক্রমিক বাংলা লেআউট (স্বয়ংক্রিয় কার সহ)।",
                 layoutDef = PredefinedLayouts.BengaliBornoEasy
             ),
             LayoutCardData(
-                id = KiebordPreferences.LAYOUT_BN_PROBHAT,
-                name = "প্রভাত",
-                description = PredefinedLayouts.BengaliProbhat.description ?: "Fixed traditional layout",
-                layoutDef = PredefinedLayouts.BengaliProbhat
+                id = KiebordPreferences.LAYOUT_BN_NATIONAL,
+                name = "বাংলা (Ridmik স্টাইল)",
+                description = "Ridmik কিবোর্ডের মতো দ্রুত ও পরিচিত জাতীয় বাংলা লেআউট।",
+                layoutDef = PredefinedLayouts.BengaliNational
             )
         )
     }
-    val defaultBanglaIds = remember(defaultBanglaCards) { defaultBanglaCards.map { it.id }.toSet() }
+    val hiddenBuiltInBanglaIds = remember {
+        setOf(
+            KiebordPreferences.LAYOUT_BN_AVRO,
+            KiebordPreferences.LAYOUT_BN_PROBHAT,
+            "bn_national_2004",
+            "bn_national_plus"
+        )
+    }
+    val defaultBanglaIds = remember(defaultBanglaCards, hiddenBuiltInBanglaIds) {
+        defaultBanglaCards.map { it.id }.toSet() + hiddenBuiltInBanglaIds
+    }
 
     var arabicLayout by remember {
         mutableStateOf(
@@ -261,8 +259,8 @@ fun KeyboardLayoutsScreen(
         defaultBanglaCards + extraBanglaCards
     }
 
-    val curatedIds = remember(englishCards, banglaCards, arabicCard) {
-        (englishCards.map { it.id } + banglaCards.map { it.id } + listOf(arabicCard.id)).toSet()
+    val curatedIds = remember(englishCards, banglaCards, arabicCard, hiddenBuiltInBanglaIds) {
+        (englishCards.map { it.id } + banglaCards.map { it.id } + listOf(arabicCard.id) + hiddenBuiltInBanglaIds).toSet()
     }
     val otherBundledMeta = remember(availableMeta, curatedIds) {
         availableMeta.filter { !it.isCustom && it.id !in curatedIds && !it.id.contains("symbols") }

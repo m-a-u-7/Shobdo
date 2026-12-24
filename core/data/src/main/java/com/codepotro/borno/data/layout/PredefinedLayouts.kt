@@ -366,9 +366,9 @@ object PredefinedLayouts {
 
     val BengaliBorno = KeyboardLayoutDef(
         id = "bn_borno",
-        name = "বর্ণ ফোনেটিক",
-        displayName = "বর্ণ ফোনেটিক",
-        description = "(ami → আমি) with Enhanced Suggestions.",
+        name = "Banglish",
+        displayName = "Banglish",
+        description = "বর্ণ ও অভ্র-এর সেরা সমন্বয়: দ্রুত টাইপিং, ভুল সংশোধন, ইংরেজি শব্দ ও AI সাজেশন।",
         language = "bn",
         flag = LayoutFlags.NO_AUTO_CAPITALIZATION,
         symbolsLayout = BengaliBornoSymbols,
@@ -566,9 +566,9 @@ object PredefinedLayouts {
 
     val BengaliNational = KeyboardLayoutDef(
         id = "bn_national",
-        name = "জাতীয় (BSTI)",
-        displayName = "জাতীয় (BSTI)",
-        description = "National BSTI layout",
+        name = "বাংলা (Ridmik)",
+        displayName = "বাংলা (Ridmik)",
+        description = "Ridmik কিবোর্ডের মতো দ্রুত ও পরিচিত বাংলা লেআউট।",
         language = "bn",
         processor = "bn_fixed",
         flag = LayoutFlags.NO_AUTO_CAPITALIZATION,
@@ -884,9 +884,9 @@ object PredefinedLayouts {
 
     val BengaliBornoEasy: KeyboardLayoutDef = KeyboardLayoutDef(
         id = "bn_easy",
-        name = "বর্ণ ইজি",
-        displayName = "বর্ণ ইজি",
-        description = "Easy 5-row alphabetical layout",
+        name = "বাংলা (সহজ)",
+        displayName = "বাংলা (সহজ)",
+        description = "Gboard-এর মতো সহজ বর্ণানুক্রমিক বাংলা লেআউট।",
         language = "bn",
         processor = "bn_fixed",
         flag = LayoutFlags.NO_AUTO_CAPITALIZATION,
@@ -1187,11 +1187,10 @@ object PredefinedLayouts {
     fun displayName(id: String): String {
         customLayoutResolver?.invoke(id)?.let { return it }
         return when (id) {
-            "bn_easy", "borno_easy" -> "বর্ণ ইজি"
-            "bn_borno" -> "বর্ণ ফোনেটিক"
-            "bn_avro" -> "অভ্র"
+            "bn_easy", "borno_easy" -> "বাংলা (সহজ)"
+            "bn_borno", "bn_avro" -> "Banglish"
             "bn_probhat" -> "প্রভাত"
-            "bn_national" -> "জাতীয় (BSTI)"
+            "bn_national", "bn_national_2004", "bn_national_plus" -> "বাংলা (Ridmik)"
             "ar_arabic" -> "Arabic"
             "en_qwerty" -> "English"
             "num_extended" -> "Number Pad"

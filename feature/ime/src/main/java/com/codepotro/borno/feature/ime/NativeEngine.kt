@@ -1,8 +1,15 @@
 package com.codepotro.borno.feature.ime
 
+import android.util.Log
+import com.codepotro.borno.feature.ime.dict.BornoPhoneticFallback
+import com.codepotro.borno.feature.ime.dict.KbdcDictionary
+import java.util.concurrent.ConcurrentHashMap
+
 object NativeEngine {
 
+    private const val TAG = "NativeEngine"
     private var isLoaded = false
+    private val fallbackDicts = ConcurrentHashMap<String, KbdcDictionary>()
 
     init {
         try {
@@ -16,6 +23,40 @@ object NativeEngine {
     }
 
     fun isAvailable(): Boolean = isLoaded
+
+    fun hasDictionarySupport(): Boolean = isLoaded || fallbackDicts.isNotEmpty()
+
+    fun isTransliterationAvailable(layoutId: String): Boolean {
+        return isLoaded || layoutId == "bn_borno" || layoutId == "bn_avro"
+    }
+
+    fun transliterateSafe(layoutId: String, input: String): String {
+        if (input.isEmpty()) return ""
+        if (isLoaded) {
+            return try {
+                transliterate(layoutId, input)
+            } catch (_: Throwable) {
+                if (layoutId == "bn_borno" || layoutId == "bn_avro") {
+                    BornoPhoneticFallback.transliterate(input)
+                } else input
+            }
+        }
+        return if (layoutId == "bn_borno" || layoutId == "bn_avro") {
+            BornoPhoneticFallback.transliterate(input)
+        } else input
+    }
+
+    private fun resolveFallbackDict(lang: String): KbdcDictionary? {
+        if (fallbackDicts.isEmpty()) return null
+        val normalized = lang.lowercase().trim()
+        fallbackDicts[normalized]?.let { return it }
+        val base = when {
+            normalized.startsWith("bn") -> "bn"
+            normalized.startsWith("en") -> "en"
+            else -> normalized.substringBefore('_')
+        }
+        return fallbackDicts[base]
+    }
 
     @JvmStatic
     external fun ping(): Boolean
@@ -125,8 +166,23 @@ object NativeEngine {
 
     @Synchronized
     fun ensureInitialized(context: android.content.Context, lang: String) {
-        if (!isLoaded) return
         val baseLang = if (lang.startsWith("bn")) "bn" else "en"
+        if (!isLoaded) {
+            if (fallbackDicts.containsKey(baseLang)) return
+            try {
+                val assetPath = "dictionaries/$baseLang.dict"
+                val bytes = context.assets.open(assetPath).use { it.readBytes() }
+                val dict = KbdcDictionary.fromBytes(bytes)
+                if (dict != null) {
+                    fallbackDicts[baseLang] = dict
+                    initializedLangs.add(baseLang)
+                    Log.i(TAG, "Loaded Kotlin KBDC dict '$baseLang' (${dict.wordCount} words)")
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to load fallback KBDC dict '$baseLang': ${e.message}")
+            }
+            return
+        }
         if (initializedLangs.contains(baseLang)) return
 
         try {
@@ -303,7 +359,10 @@ object NativeEngine {
     }
 
     fun isDictionaryWord(word: String, lang: String): Boolean {
-        if (!isLoaded || word.isBlank()) return false
+        if (word.isBlank()) return false
+        if (!isLoaded) {
+            return resolveFallbackDict(lang)?.containsWord(word) ?: false
+        }
         return try {
             isWord(word, lang)
         } catch (_: Throwable) {
@@ -312,7 +371,10 @@ object NativeEngine {
     }
 
     fun querySuggestions(prefix: String, lang: String, maxResults: Int = 5): List<String> {
-        if (!isLoaded) return emptyList()
+        if (prefix.isBlank()) return emptyList()
+        if (!isLoaded) {
+            return resolveFallbackDict(lang)?.suggest(prefix, maxResults) ?: emptyList()
+        }
         return try {
             val raw = getSuggestions(prefix, lang, maxResults)
             if (raw.isEmpty()) emptyList() else raw.split("|").filter { it.isNotEmpty() }
@@ -322,7 +384,10 @@ object NativeEngine {
     }
 
     fun queryNextWords(prevWord: String, lang: String, maxResults: Int = 3): List<String> {
-        if (!isLoaded || prevWord.isBlank()) return emptyList()
+        if (prevWord.isBlank()) return emptyList()
+        if (!isLoaded) {
+            return resolveFallbackDict(lang)?.predictNext(prevWord, maxResults) ?: emptyList()
+        }
         return try {
             val raw = predictNextWords(prevWord.trim(), lang, maxResults)
             if (raw.isEmpty()) emptyList() else raw.split("|").filter { it.isNotEmpty() }
@@ -332,7 +397,7 @@ object NativeEngine {
     }
 
     fun queryTransliterationAlternatives(layoutId: String, rawInput: String): List<String> {
-        if (rawInput.isBlank() || layoutId != "bn_borno") return emptyList()
+        if (rawInput.isBlank() || (layoutId != "bn_borno" && layoutId != "bn_avro")) return emptyList()
         if (isLoaded) {
             try {
                 val raw = getTransliterationAlternatives(layoutId, rawInput)
@@ -341,12 +406,13 @@ object NativeEngine {
                     if (list.isNotEmpty()) return list
                 }
             } catch (_: Throwable) {}
+            return generateFallbackTransliterationAlternatives(layoutId, rawInput)
         }
-        return generateFallbackTransliterationAlternatives(layoutId, rawInput)
+        return BornoPhoneticFallback.generateAlternatives(rawInput, maxCount = 12)
     }
 
     private fun generateFallbackTransliterationAlternatives(layoutId: String, rawInput: String): List<String> {
-        if (!isLoaded) return listOf(rawInput)
+        if (!isLoaded) return BornoPhoneticFallback.generateAlternatives(rawInput, maxCount = 12)
         return try {
             val canonical = transliterate(layoutId, rawInput)
             val results = mutableListOf<String>()

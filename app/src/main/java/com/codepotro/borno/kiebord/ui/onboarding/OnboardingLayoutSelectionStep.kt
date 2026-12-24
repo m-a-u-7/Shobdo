@@ -73,28 +73,18 @@ fun OnboardingLayoutSelectionStep(
             ),
             LayoutOption(
                 id = KiebordPreferences.LAYOUT_BN_BORNO,
-                title = "বর্ণ ফোনেটিক",
-                subtitle = "Smart transliteration: type 'ami' -> 'আমি'"
-            ),
-            LayoutOption(
-                id = KiebordPreferences.LAYOUT_BN_NATIONAL,
-                title = "জাতীয় (BSTI)",
-                subtitle = "Official national standard Bengali layout"
-            ),
-            LayoutOption(
-                id = KiebordPreferences.LAYOUT_BN_AVRO,
-                title = "অভ্র",
-                subtitle = "Popular phonetic parser by OmicronLab"
+                title = "Banglish (Smart Phonetic)",
+                subtitle = "বর্ণ ও অভ্র-এর সেরা সমন্বয় • ভুল সংশোধন, ইংরেজি শব্দ ও AI সাজেশন"
             ),
             LayoutOption(
                 id = KiebordPreferences.LAYOUT_BN_EASY,
-                title = "বর্ণ ইজি",
-                subtitle = "Easy alphabetical layout"
+                title = "বাংলা (সহজ • Gboard)",
+                subtitle = "Gboard-এর মতো সহজ বর্ণানুক্রমিক বাংলা লেআউট"
             ),
             LayoutOption(
-                id = KiebordPreferences.LAYOUT_BN_PROBHAT,
-                title = "প্রভাত",
-                subtitle = "Popular fixed Bengali layout"
+                id = KiebordPreferences.LAYOUT_BN_NATIONAL,
+                title = "বাংলা (Ridmik স্টাইল)",
+                subtitle = "Ridmik কিবোর্ডের মতো দ্রুত ও পরিচিত বাংলা লেআউট"
             )
         )
     }
