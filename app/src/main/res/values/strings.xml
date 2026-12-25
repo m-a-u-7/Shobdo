@@ -12,4 +12,6 @@
     <string name="cloud_sync_sign_out_button">Sign Out</string>
     <string name="cloud_sync_status_syncing">Syncing…</string>
     <string name="cloud_sync_status_error">Sync error</string>
+    <string name="google_account_card_title">Google Account</string>
+    <string name="google_account_signed_out_subtitle">Sign in with Google to back up and sync your personal dictionary across devices.</string>
 </resources>

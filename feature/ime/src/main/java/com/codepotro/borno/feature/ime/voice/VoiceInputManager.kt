@@ -5,12 +5,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.codepotro.borno.data.prefs.KiebordPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -32,10 +34,17 @@ sealed class VoiceInputState {
 }
 
 /**
- * Manages voice typing lifecycle for both Google Speech Recognizer and Gemini Live,
- * handling permissions, continuous listening, locale mapping, and text streaming.
+ * Manages voice typing lifecycle for both Google/Device Speech Recognizer and Gemini Live,
+ * handling permissions, continuous listening, custom ROM recognizer fallback, locale mapping,
+ * and automatic failover from Gemini Live to device SpeechRecognizer when needed.
  */
 class VoiceInputManager(private val context: Context) {
+
+    private sealed interface RecognizerCandidate {
+        data object SystemDefault : RecognizerCandidate
+        data class Component(val component: ComponentName) : RecognizerCandidate
+        data object OnDevice : RecognizerCandidate
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -70,8 +79,17 @@ class VoiceInputManager(private val context: Context) {
     private var pendingRestartRunnable: Runnable? = null
     private var pendingErrorResetRunnable: Runnable? = null
 
+    private var recognizerCandidates: List<RecognizerCandidate> = emptyList()
+    private var candidateIndex: Int = 0
+    private var localeCandidates: List<String> = emptyList()
+    private var localeIndex: Int = 0
+    private var consecutiveFatalErrors: Int = 0
+
     init {
         activeManagerInstance = this
+        geminiEngine.onFallbackToSystemSpeech = { reason ->
+            fallbackFromGeminiToSystemSpeech(reason)
+        }
         bridgeScope.launch {
             geminiEngine.state.collect { geminiState ->
                 if (activeProvider == KiebordPreferences.VOICE_PROVIDER_GEMINI) {
@@ -84,56 +102,116 @@ class VoiceInputManager(private val context: Context) {
     val isListening: Boolean
         get() = isListeningActive || geminiEngine.isListening
 
-    /**
-     * Resolves the BCP-47 locale tag matching the current keyboard layout.
-     */
-    private fun getLocaleTagForLanguage(language: String): String {
-        return when (language.lowercase(Locale.ROOT)) {
-            "bn" -> "bn-BD"
-            "en" -> "en-US"
-            "hi" -> "hi-IN"
-            "ar" -> "ar-SA"
-            "es" -> "es-ES"
-            "fr" -> "fr-FR"
+    private fun getLocaleCandidatesForLanguage(language: String): List<String> {
+        val list = ArrayList<String>(4)
+        when (language.lowercase(Locale.ROOT)) {
+            "bn" -> {
+                list.add("bn-BD")
+                list.add("bn-IN")
+                list.add("bn")
+            }
+            "en" -> {
+                list.add("en-US")
+                list.add("en-GB")
+            }
+            "hi" -> {
+                list.add("hi-IN")
+                list.add("hi")
+            }
+            "ar" -> {
+                list.add("ar-SA")
+                list.add("ar")
+            }
+            "es" -> {
+                list.add("es-ES")
+                list.add("es")
+            }
+            "fr" -> {
+                list.add("fr-FR")
+                list.add("fr")
+            }
             else -> {
                 try {
-                    Locale.forLanguageTag(language).toLanguageTag().ifBlank {
-                        Locale.getDefault().toLanguageTag()
+                    val tag = Locale.forLanguageTag(language).toLanguageTag()
+                    if (tag.isNotBlank()) list.add(tag)
+                } catch (_: Exception) {}
+            }
+        }
+        val deviceTag = Locale.getDefault().toLanguageTag()
+        if (deviceTag.isNotBlank() && deviceTag !in list) {
+            list.add(deviceTag)
+        }
+        return list.ifEmpty { listOf("en-US") }
+    }
+
+    private fun buildSpeechIntent(localeTag: String): Intent {
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+            putExtra("android.speech.extra.DICTATION_MODE", true)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+    }
+
+    private fun resolveRecognizerCandidates(): List<RecognizerCandidate> {
+        val result = ArrayList<RecognizerCandidate>()
+        val seenComponents = HashSet<String>()
+
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            result.add(RecognizerCandidate.SystemDefault)
+        }
+
+        val queriedComponents = try {
+            val intent = Intent("android.speech.RecognitionService")
+            context.packageManager.queryIntentServices(intent, 0)
+                .mapNotNull { info ->
+                    info.serviceInfo?.let { ComponentName(it.packageName, it.name) }
+                }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        for (preferredPkg in PREFERRED_SPEECH_PACKAGES) {
+            queriedComponents
+                .filter { it.packageName == preferredPkg }
+                .forEach { comp ->
+                    if (seenComponents.add(comp.flattenToShortString())) {
+                        result.add(RecognizerCandidate.Component(comp))
                     }
-                } catch (_: Exception) {
-                    Locale.getDefault().toLanguageTag()
+                }
+        }
+
+        queriedComponents.forEach { comp ->
+            if (seenComponents.add(comp.flattenToShortString())) {
+                result.add(RecognizerCandidate.Component(comp))
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    result.add(RecognizerCandidate.OnDevice)
+                }
+            } catch (_: Exception) {}
+        }
+
+        return result
+    }
+
+    private fun createSpeechRecognizer(candidate: RecognizerCandidate): SpeechRecognizer {
+        return when (candidate) {
+            RecognizerCandidate.SystemDefault -> SpeechRecognizer.createSpeechRecognizer(context)
+            is RecognizerCandidate.Component -> SpeechRecognizer.createSpeechRecognizer(context, candidate.component)
+            RecognizerCandidate.OnDevice -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(context)
                 }
             }
-        }
-    }
-
-    private fun isGoogleServiceAvailable(): Boolean {
-        return try {
-            val component = ComponentName(
-                GOOGLE_VOICE_PACKAGE,
-                GOOGLE_VOICE_SERVICE
-            )
-            val intent = Intent("android.speech.RecognitionService").setComponent(component)
-            val services = context.packageManager.queryIntentServices(intent, 0)
-            services.isNotEmpty()
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun createSpeechRecognizer(): SpeechRecognizer {
-        return try {
-            if (isGoogleServiceAvailable()) {
-                val googleComponent = ComponentName(
-                    GOOGLE_VOICE_PACKAGE,
-                    GOOGLE_VOICE_SERVICE
-                )
-                SpeechRecognizer.createSpeechRecognizer(context, googleComponent)
-            } else {
-                SpeechRecognizer.createSpeechRecognizer(context)
-            }
-        } catch (_: Exception) {
-            SpeechRecognizer.createSpeechRecognizer(context)
         }
     }
 
@@ -142,6 +220,31 @@ class VoiceInputManager(private val context: Context) {
         pendingRestartRunnable = null
         pendingErrorResetRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingErrorResetRunnable = null
+    }
+
+    private fun showTransientError(message: String) {
+        cancelPendingCallbacks()
+        _state.value = VoiceInputState.Error(message)
+        val resetRunnable = Runnable {
+            pendingErrorResetRunnable = null
+            if (_state.value is VoiceInputState.Error) {
+                _state.value = VoiceInputState.Idle
+            }
+        }
+        pendingErrorResetRunnable = resetRunnable
+        mainHandler.postDelayed(resetRunnable, 3500L)
+    }
+
+    private fun fallbackFromGeminiToSystemSpeech(reason: String): Boolean {
+        if (activeProvider != KiebordPreferences.VOICE_PROVIDER_GEMINI) return false
+        val candidates = resolveRecognizerCandidates()
+        if (candidates.isEmpty()) {
+            return false
+        }
+        Log.w(TAG, "Gemini Live unavailable ($reason); falling back to device SpeechRecognizer")
+        activeProvider = KiebordPreferences.VOICE_PROVIDER_GOOGLE
+        startGoogleSpeechInternal(currentLanguage, candidates, statusText = "Using device voice...")
+        return true
     }
 
     fun start(
@@ -179,35 +282,30 @@ class VoiceInputManager(private val context: Context) {
         }
 
         geminiEngine.stop()
-
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            _state.value = VoiceInputState.Error("Speech recognition not available")
-            val resetRunnable = Runnable {
-                pendingErrorResetRunnable = null
-                if (_state.value is VoiceInputState.Error) {
-                    _state.value = VoiceInputState.Idle
-                }
-            }
-            pendingErrorResetRunnable = resetRunnable
-            mainHandler.postDelayed(resetRunnable, 2500)
+        val candidates = resolveRecognizerCandidates()
+        if (candidates.isEmpty()) {
+            showTransientError("No voice recognition app installed on device.")
             return
         }
+        startGoogleSpeechInternal(layoutLanguage, candidates, statusText = "Speak now")
+    }
+
+    private fun startGoogleSpeechInternal(
+        layoutLanguage: String,
+        candidates: List<RecognizerCandidate>,
+        statusText: String
+    ) {
+        recognizerCandidates = candidates
+        candidateIndex = 0
+        localeCandidates = getLocaleCandidatesForLanguage(layoutLanguage)
+        localeIndex = 0
+        consecutiveFatalErrors = 0
 
         isListeningActive = true
-        _state.value = VoiceInputState.Listening("Speak now")
+        _state.value = VoiceInputState.Listening(statusText)
 
-        val localeTag = getLocaleTagForLanguage(layoutLanguage)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
-            putExtra("android.speech.extra.DICTATION_MODE", true)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-        }
+        val intent = buildSpeechIntent(localeCandidates[localeIndex])
         currentIntent = intent
-
         initAndStart(intent)
     }
 
@@ -215,16 +313,26 @@ class VoiceInputManager(private val context: Context) {
         cancelPendingCallbacks()
         lastEmittedPartial = ""
         val sessionId = ++activeSessionId
-        try {
-            speechRecognizer?.destroy()
-            speechRecognizer = createSpeechRecognizer().apply {
-                setRecognitionListener(createListener(sessionId))
-                startListening(intent)
+
+        while (candidateIndex < recognizerCandidates.size) {
+            val candidate = recognizerCandidates[candidateIndex]
+            try {
+                speechRecognizer?.destroy()
+                speechRecognizer = createSpeechRecognizer(candidate).apply {
+                    setRecognitionListener(createListener(sessionId))
+                    startListening(intent)
+                }
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "SpeechRecognizer candidate $candidate failed to start", e)
+                candidateIndex++
             }
-        } catch (e: Exception) {
-            _state.value = VoiceInputState.Error(e.message ?: "Recognition failed")
-            stop()
         }
+
+        isListeningActive = false
+        speechRecognizer = null
+        showTransientError("Voice typing service unavailable on this device.")
+        onSpeechDismissed?.invoke()
     }
 
     private fun restartListening(recreate: Boolean = false, delayMs: Long = 0L) {
@@ -245,7 +353,9 @@ class VoiceInputManager(private val context: Context) {
                     speechRecognizer?.setRecognitionListener(createListener(sessionId))
                     speechRecognizer?.startListening(intent)
                 }
-                _state.value = VoiceInputState.Listening("Speak now")
+                if (isListeningActive) {
+                    _state.value = VoiceInputState.Listening("Speak now")
+                }
             } catch (_: Exception) {
                 initAndStart(intent)
             }
@@ -258,15 +368,42 @@ class VoiceInputManager(private val context: Context) {
         }
     }
 
+    private fun tryAdvanceRecognizerOrFail(errorMessage: String, tryNextLocale: Boolean = false) {
+        if (!isListeningActive) return
+        if (tryNextLocale && localeIndex + 1 < localeCandidates.size) {
+            localeIndex++
+            currentIntent = buildSpeechIntent(localeCandidates[localeIndex])
+            restartListening(recreate = true, delayMs = 100L)
+            return
+        }
+        if (candidateIndex + 1 < recognizerCandidates.size) {
+            candidateIndex++
+            localeIndex = 0
+            currentIntent = buildSpeechIntent(localeCandidates[localeIndex])
+            restartListening(recreate = true, delayMs = 150L)
+            return
+        }
+        consecutiveFatalErrors++
+        if (consecutiveFatalErrors >= MAX_FATAL_RETRIES) {
+            stopGoogleRecognizerOnly()
+            onSpeechDismissed?.invoke()
+            showTransientError(errorMessage)
+        } else {
+            restartListening(recreate = true, delayMs = 450L)
+        }
+    }
+
     private fun createListener(sessionId: Long): RecognitionListener {
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (sessionId != activeSessionId || !isListeningActive) return
+                consecutiveFatalErrors = 0
                 _state.value = VoiceInputState.Listening("Speak now")
             }
 
             override fun onBeginningOfSpeech() {
                 if (sessionId != activeSessionId || !isListeningActive) return
+                consecutiveFatalErrors = 0
                 _state.value = VoiceInputState.Listening("Listening...")
             }
 
@@ -292,36 +429,45 @@ class VoiceInputManager(private val context: Context) {
                 when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                        // User pause / silence in continuous listening: finalize utterance tracking and restart smoothly
                         onSpeechDismissed?.invoke()
                         if (isListeningActive) {
                             restartListening()
                         }
                     }
-                    SpeechRecognizer.ERROR_CLIENT,
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                        onSpeechDismissed?.invoke()
-                        if (isListeningActive) {
-                            restartListening(recreate = true, delayMs = 150L)
-                        }
-                    }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        stop()
-                        _state.value = VoiceInputState.Error("Microphone permission required")
+                        stopGoogleRecognizerOnly()
+                        onSpeechDismissed?.invoke()
+                        showTransientError("Microphone permission required")
+                    }
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                        onSpeechDismissed?.invoke()
+                        tryAdvanceRecognizerOrFail(
+                            "Bangla/selected voice language unavailable offline.",
+                            tryNextLocale = true
+                        )
                     }
                     SpeechRecognizer.ERROR_NETWORK,
                     SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
                         onSpeechDismissed?.invoke()
-                        if (isListeningActive) {
-                            _state.value = VoiceInputState.Listening("Reconnecting...")
-                            restartListening(delayMs = 1200L)
+                        tryAdvanceRecognizerOrFail("Voice network error. Check internet/VPN.")
+                    }
+                    SpeechRecognizer.ERROR_SERVER,
+                    11 /* ERROR_SERVER_DISCONNECTED */,
+                    SpeechRecognizer.ERROR_CLIENT,
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_AUDIO -> {
+                        onSpeechDismissed?.invoke()
+                        val msg = if (error == SpeechRecognizer.ERROR_AUDIO) {
+                            "Microphone busy or audio unavailable."
+                        } else {
+                            "Voice recognizer failed. Install/enable Google Speech."
                         }
+                        tryAdvanceRecognizerOrFail(msg)
                     }
                     else -> {
                         onSpeechDismissed?.invoke()
-                        if (isListeningActive) {
-                            restartListening(delayMs = 400L)
-                        }
+                        tryAdvanceRecognizerOrFail("Voice recognition unavailable ($error).")
                     }
                 }
             }
@@ -329,6 +475,7 @@ class VoiceInputManager(private val context: Context) {
             override fun onResults(results: Bundle?) {
                 if (sessionId != activeSessionId) return
                 activeSessionId++
+                consecutiveFatalErrors = 0
                 lastEmittedPartial = ""
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = matches?.firstOrNull()?.trim().orEmpty()
@@ -337,7 +484,6 @@ class VoiceInputManager(private val context: Context) {
                 } else {
                     onSpeechDismissed?.invoke()
                 }
-                // Continuous listening: keep listening for next phrase as long as voice typing is active
                 if (isListeningActive) {
                     restartListening()
                 }
@@ -345,6 +491,7 @@ class VoiceInputManager(private val context: Context) {
 
             override fun onPartialResults(partialResults: Bundle?) {
                 if (sessionId != activeSessionId || !isListeningActive) return
+                consecutiveFatalErrors = 0
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val primary = matches?.firstOrNull()?.trim().orEmpty()
                 val text = if (primary.isNotEmpty()) {
@@ -419,9 +566,15 @@ class VoiceInputManager(private val context: Context) {
     }
 
     companion object {
-        private const val GOOGLE_VOICE_PACKAGE = "com.google.android.googlequicksearchbox"
-        private const val GOOGLE_VOICE_SERVICE = "com.google.android.voicesearch.service.RecognitionService"
+        private const val TAG = "VoiceInputManager"
         private const val EXTRA_UNSTABLE_TEXT = "android.speech.extra.UNSTABLE_TEXT"
+        private const val MAX_FATAL_RETRIES = 2
+
+        private val PREFERRED_SPEECH_PACKAGES = listOf(
+            "com.google.android.tts",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as"
+        )
 
         @Volatile
         private var activeManagerInstance: VoiceInputManager? = null

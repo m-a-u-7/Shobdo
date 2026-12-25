@@ -1,0 +1,319 @@
+Gboard-এর Bangla Phonetic লেখার Mechanism — বিস্তারিত
+======================================================
+তৈরি: 2026-12-25
+ভিত্তি: Gboard 18.8.4 APK decompile (jadx, 22,226 .java file),
+native library-র string, আর live dictionary-pack metadata যাচাই।
+চিহ্ন: [প্রমাণিত] = code/file-এ সরাসরি দেখা গেছে।
+      [অনুমান]   = feature-এর নাম ও আচরণ থেকে সিদ্ধান্ত,
+                   সরাসরি code দেখা হয়নি।
+
+
+০. সারকথা
+---------
+Gboard-এ Bangla phonetic-এর জন্য আলাদা কোনো Java class বা
+function নেই। এমনকি "Bangla Phonetic" নামে কোনো string বা
+keyboard subtype-ও নেই (method.xml-এ শুধু bn_BD / bn_IN)।
+[প্রমাণিত]
+
+পুরো ব্যবস্থাটা তিন স্তরে ভাগ করা:
+  ১. Data স্তর   — bn-XU নামের download করা pack, যার ভেতরে
+                   Roman -> বাংলা mapping আর language model
+                   FST (finite-state transducer) আকারে আছে।
+  ২. Native স্তর — libintegrated_shared_object.so-র ভেতরের
+                   "Delight" decoder engine, যে প্রতি অক্ষরে
+                   candidate বানায় ও score দেয়।
+  ৩. Java স্তর   — Decoder.java, যে key চাপা, composing text,
+                   suggestion strip আর commit-এর কাজ সামলায়।
+
+অর্থাৎ phonetic-এর "বুদ্ধি" code-এ না, data-তে। একই decoder
+সব ভাষা চালায়; ভাষা বদল মানে শুধু pack বদল।
+
+
+১. Phonetic চালু হওয়ার সময় যা ঘটে
+-----------------------------------
+ক) Pack নির্বাচন:
+   Bangla-র জন্য metadata-তে ৪টা pack আছে [প্রমাণিত]:
+   - bn-BD (bn_bd)              : সরাসরি বাংলা হরফে লেখা
+   - bn-IN (bn_in)              : সরাসরি বাংলা হরফে লেখা
+   - bn-XA (bn_latn_in)         : Banglish — Roman-এ লিখবে,
+                                  Roman-ই থাকবে
+   - bn-XU (bn_beng_t_bn_latn_in): PHONETIC — Roman input,
+                                  বাংলা হরফে output
+   bn-XU pack: download 7,056,776 bytes, খুললে 15,818,061 bytes।
+   সাধারণ bn-BD pack-এর (খুললে 7,230,576 bytes) দ্বিগুণেরও বেশি
+   বড়, কারণ Roman->বাংলা mapping আর language model দুটোই এর
+   ভেতরে থাকে। [প্রমাণিত]
+   লিংক:
+   https://www.gstatic.com/android/keyboard/dictionarypack/prod/bn-xu_d3_2026082609_60bcf67d02e6805amain.dict
+
+খ) Pack load:
+   ভাষা চালু হলে Java পাশ Decoder.loadLanguageModel() ডাকে।
+   .dict ফাইলটা XZ-compressed; native পাশে
+   decompressFstLanguageModelNative() সেটা খুলে FST-টা
+   memory-তে তোলে। [প্রমাণিত]
+
+গ) Layout জানানো:
+   Decoder.setKeyboardLayout() দিয়ে QWERTY layout-এর তথ্য
+   (কোন key কোথায়, পাশাপাশি কোন key) native engine-কে
+   দেওয়া হয়। এটা পরে ভুল-অক্ষর সংশোধনে কাজে লাগে
+   (SpatialDistanceFeatureProducer)। [প্রমাণিত]
+
+
+২. bn-XU pack-এর FST-র ভেতরে কী আছে
+------------------------------------
+FST মানে একটা graph, যার প্রতিটা ধাপে (arc-এ) তিনটা জিনিস থাকে
+[অনুমান — FST format-এর সাধারণ গঠন থেকে; pack-এর ভেতরের
+exact গঠন খুলে দেখা হয়নি]:
+  - Input অক্ষর  : Roman অক্ষর, যেমন "k", "a", "r", "o", "n"
+  - Output অক্ষর : বাংলা অক্ষর/মাত্রা, যেমন "ক", "া", "র", "ো", "ন"
+  - Weight       : ওই পথটা কতটা সম্ভাব্য, তার খরচ/score
+
+একই Roman ধারার জন্য graph-এ অনেকগুলো পথ থাকে। যেমন "karon"
+লিখলে কারণ, করণ, কারন — প্রতিটা আলাদা পথ, প্রতিটার আলাদা
+weight। কোন পথটা আগে আসবে তা ঠিক করে:
+  - শব্দটা কতটা প্রচলিত (unigram frequency)
+  - আগের শব্দের সঙ্গে কতটা মানায় (n-gram context)
+  - বানানটা Roman input-এর সঙ্গে কতটা মেলে
+
+সাধারণ bn-BD pack-এ input আর output দুটোই বাংলা হরফ।
+bn-XU-তে input Roman, output বাংলা — এই একটা পার্থক্যই
+phonetic তৈরি করে। Decoder-এর code দুই ক্ষেত্রেই একই।
+
+
+৩. প্রতি অক্ষর চাপলে ধাপে ধাপে যা হয়
+-------------------------------------
+ধরো তুমি লিখছো: a -> am -> ami -> amar
+লক্ষ্য: আমি / আমার
+
+ধাপ ৩.১ — Key চাপা ও composing buffer:
+  তুমি যে Roman অক্ষরগুলো চাপছো, সেগুলো Java পাশে composing
+  buffer-এ জমা থাকে। গুরুত্বপূর্ণ: buffer-এ সবসময় আসল Roman
+  input-টাই থাকে, বাংলা রূপটা শুধু দেখানো হয়। তাই backspace
+  দিলে Roman অক্ষর একটা একটা করে মোছে, বাংলা অক্ষর না।
+  [অনুমান — backspace আচরণ ও HandleBackspacePress থেকে]
+
+ধাপ ৩.২ — Decode request:
+  প্রতি keystroke-এ Java পাশ Decoder.decode() ডাকে, সেটা JNI
+  দিয়ে native-এ যায় (decodeNative)। Request-এর সঙ্গে যায়
+  [প্রমাণিত/অনুমান মিশ্রিত]:
+  - এখন পর্যন্ত লেখা Roman ধারা (composing text)
+  - আগের commit করা শব্দগুলো (context — পরের শব্দ অনুমানের
+    জন্য)
+  - কোন key-তে ঠিক কোথায় touch পড়েছে (touch point — পাশের
+    key ভুল করে চাপা হয়েছে কিনা বোঝার জন্য;
+    TouchPointsDistanceFeatureProducer আছে) [প্রমাণিত]
+
+ধাপ ৩.৩ — Native candidate তৈরি:
+  Delight decoder FST graph ধরে Roman ধারাটা চালিয়ে সবচেয়ে
+  সম্ভাব্য বাংলা শব্দগুলোর তালিকা (N-best candidate_list)
+  বানায়। একসঙ্গে কয়েক ধরনের candidate আসে:
+  ক) Transliterated candidate:
+     Roman-এর সরাসরি বাংলা রূপ — আমি, আমী, অ্যামি ইত্যাদি।
+  খ) Completion candidate:
+     আংশিক লিখলেই পুরো শব্দের প্রস্তাব — "ama" লিখতেই
+     আমার, আমাকে, আমাদের। (native-এ COMPLETION candidate
+     type আছে) [প্রমাণিত]
+  গ) Correction candidate:
+     ভুল অক্ষর বা পাশের key চাপা হলে সংশোধিত রূপ।
+     (EditDistanceV2FeatureProducer,
+     SpatialDistanceFeatureProducer) [প্রমাণিত]
+  ঘ) Literal candidate:
+     তুমি হুবহু যা লিখেছো, Roman-এই — "ami"।
+     Code-এ flag আছে: always_populate_literal_candidate —
+     এই candidate সবসময় তালিকায় থাকবেই। [প্রমাণিত]
+     এটাই English শব্দ মিশিয়ে লেখার পথ খোলা রাখে।
+  ঙ) Personal candidate:
+     তোমার শেখা শব্দ (user history), personal dictionary,
+     contacts-এর নাম — এগুলোও candidate হতে পারে।
+     (literal_candidate_is_in_user_history,
+     literal_candidate_is_in_personal_dict,
+     literal_candidate_is_in_contacts feature আছে)
+     [প্রমাণিত]
+
+ধাপ ৩.৪ — Ranking (score দেওয়া):
+  প্রতিটা candidate-কে একটা মোট score দেওয়া হয়। Native
+  ranker যেসব feature ব্যবহার করে, নামগুলো code/data থেকে
+  পাওয়া গেছে [প্রমাণিত]:
+  - CandidateScoresFeatureProducer — candidate-এর মূল score
+  - LanguageModelTypeFeatureProducer — কোন LM থেকে এসেছে
+  - DynamicLmFeatureProducer — শেখা/বদলানো LM-এর score
+  - EditDistanceV2FeatureProducer — input থেকে কতটা দূরে
+    (অক্ষর বদল/বাদ/যোগের খরচ; omission, insertion,
+    transposition, nearby_substitution,
+    general_substitution — এই খরচগুলোর নামও পাওয়া গেছে)
+  - SpatialDistanceFeatureProducer /
+    TouchPointsDistanceFeatureProducer — touch-এর জায়গা
+    থেকে key-র দূরত্ব (ভুল key চাপার সম্ভাবনা)
+  - KeyboardLayoutFeatureProducer — layout-সংক্রান্ত তথ্য
+  - CharNumFeatureProducer / CharSequenceFeatureProducer
+    — অক্ষর সংখ্যা ও ধারা
+  - OovNumFeatureProducer — dictionary-র বাইরের (OOV) অংশ
+  - CaseCorrectionFeatureProducer — বড়/ছোট হাতের অক্ষর
+  - DomainFeatureProducer — কোন app-এ লিখছো (chat, search
+    ইত্যাদি; chat_DOMAIN, search_DOMAIN নাম পাওয়া গেছে)
+  - CandidateTypeFeatureProducer — candidate-এর ধরন
+    (literal / completion / correction ইত্যাদি)
+
+  Literal বনাম top candidate-এর তুলনার জন্য আলাদা feature
+  আছে [প্রমাণিত]:
+  - literal_candidate_score, top_candidate_score
+  - literal_candidate_lm_score, top_candidate_lm_score
+  - literal_candidate_main_lm_score,
+    literal_candidate_miss_main_lm_score
+  - literal_candidate_char_num, top_candidate_char_num
+  - literal_candidate_text_length, top_candidate_text_length
+  - literal_candidate_oov_num, top_candidate_oov_num
+  - literal_candidate_is_in_user_history,
+    top_candidate_is_in_user_history
+  - literal_candidate_ngram_count_in_user_history,
+    top_candidate_ngram_count_in_user_history
+  - literal_candidate_distance_mean / _stddev / _num
+    (touch দূরত্বের হিসাব)
+  আর আছে LiteralStartPenaltyProcessor — literal candidate-এর
+  score-এ শাস্তি/ছাড় দেওয়ার ব্যবস্থা, আর
+  non_literal_penalty_mode নামের setting। [প্রমাণিত]
+
+
+৪. কেন প্রথমে English থাকে, পরে automatic বাংলা হয়ে যায়
+--------------------------------------------------------
+এটা কোনো অক্ষর-সংখ্যার নিয়ম না। এটা literal candidate আর
+সেরা বাংলা candidate-এর score-এর লড়াই। [অনুমান — উপরের
+feature নামগুলো থেকে সিদ্ধান্ত; exact threshold/weight native
+code ও pack data-র ভেতরে, jadx-এ দেখা যায় না]
+
+উদাহরণ দিয়ে:
+  - "a" লিখলে:
+    বাংলা candidate অনেকগুলো আর অস্পষ্ট — অ, আ, অ্যা, এ...
+    কোনোটারই LM score জোরালো না। Literal "a"-র score জেতে।
+    তাই composing text-এ English "a"-ই দেখায়।
+  - "am" লিখলে:
+    আম, অ্যাম — সম্ভাবনা কমতে থাকে, বাংলা candidate-এর
+    score বাড়ে। তবু literal "am" জিততেও পারে, নাও পারে —
+    context-এর ওপর নির্ভর করে।
+  - "ami" লিখলে:
+    আমি খুব প্রচলিত শব্দ, LM score অনেক বেশি। Literal
+    "ami"-র score ছাড়িয়ে যায়। Top candidate হয়ে যায়
+    আমি, আর inline_composing ব্যবস্থায় composing text-টাই
+    বদলে "আমি" দেখায় (নিচে দাগ সহ, কারণ এখনো commit হয়নি)।
+  - "amar" লিখলে:
+    একইভাবে আমার top candidate হয়, সঙ্গে completion
+    হিসেবে আমাকে, আমাদের-ও suggestion-এ আসতে পারে।
+
+অর্থাৎ যে মুহূর্তে বাংলা candidate-এর মোট score literal-এর
+score ছাড়ায়, সেই মুহূর্তেই লেখা বাংলা হয়ে যায়। আগের শব্দের
+context, তোমার শেখা শব্দ, এমনকি কোন app-এ লিখছো — সবই এই
+score-এ প্রভাব ফেলে। তাই একই Roman ধারা এক জায়গায় তাড়াতাড়ি
+বাংলা হতে পারে, আরেক জায়গায় দেরিতে।
+
+
+৫. Suggestion strip ও commit
+----------------------------
+ক) Suggestion সাজানো:
+   Decode-এর উত্তরে candidate_list আসে [প্রমাণিত]। Java পাশ
+   সেগুলো score-এর ক্রমে suggestion strip-এ সাজায়। Top
+   candidate-টাই composing text হিসেবে inline দেখায়।
+
+খ) Suggestion-এ tap করলে:
+   - Java পাশ Decoder.finishComposing() ডাকে [প্রমাণিত]
+   - বেছে নেওয়া candidate আসল text হিসেবে commit হয়
+     (Android-এর InputConnection দিয়ে app-এর text field-এ
+     বসে)
+   - শব্দটা তোমার user history-তে শেখা হয় — পরের বার একই
+     Roman লিখলে ওই শব্দের score বেশি থাকবে
+     (ngram_count_in_user_history feature) [প্রমাণিত]
+   - সঙ্গে সঙ্গে Decoder.preemptiveDecode() দিয়ে পরের
+     শব্দের prediction সাজানো হয় [প্রমাণিত]
+
+গ) Space / punctuation চাপলে:
+   Top candidate-টাই commit হয়, তারপর space বসে। অর্থাৎ
+   suggestion না ছুঁয়েও শুধু space দিলেই বাংলা শব্দটা বসে
+   যায় — যদি তখন top candidate বাংলা থাকে। Literal জিতে
+   থাকলে Roman-ই বসবে। [প্রমাণিত/অনুমান]
+
+ঘ) Literal বেছে নিলে:
+   Suggestion থেকে Roman রূপটা (যেমন "ami") বেছে নিলে সেটাই
+   commit হয় এবং শেখাও হয়। এভাবেই English নাম, ঠিকানা বা
+   Banglish শব্দ phonetic keyboard-এও লেখা যায়। বারবার একই
+   literal বেছে নিলে ভবিষ্যতে তার score বাড়তে থাকে।
+   [অনুমান — user history feature থেকে]
+
+ঙ) শেখা তথ্য সংরক্ষণ:
+   Decoder.flushPersonalizedDataToDisk() শেখা শব্দ disk-এ
+   লেখে; forgetTermsFromUserHistory() দিয়ে শেখা শব্দ
+   ভোলানো যায়। [প্রমাণিত]
+
+
+৬. Backspace-এর আচরণ
+---------------------
+- Composing অবস্থায় backspace দিলে Roman buffer থেকে শেষ
+  অক্ষর মোছে, তারপর আবার decode হয় — candidate তালিকা
+  নতুন করে সাজে। Native-এ AndroidDecoderWrapper::
+  HandleBackspacePress আছে। [প্রমাণিত]
+- Commit হয়ে যাওয়ার পর backspace দিলে সাধারণ অক্ষর মোছা
+  হয়; তবে BackspaceCorrectionParams নামের ব্যবস্থা আছে —
+  commit করা শব্দে ফিরে গিয়ে সংশোধনের সুযোগ দেওয়ার জন্য
+  [প্রমাণিত নামটা; বিস্তারিত আচরণ অনুমান]।
+
+
+৭. Auto-commit নিয়ে সতর্কতা
+----------------------------
+Native-এ DecodeAndMaybeAutoCommitLiteral,
+DecodeAndMaybeAutoCommitSpan আর
+SegmentationParams.AutoCommitParams আছে — নিজে থেকে commit
+করে দেওয়ার ব্যবস্থা। তবে ওটা মূলত Chinese/Japanese-এর মতো
+segmenting ভাষার জন্য (যেখানে space ছাড়াই শব্দ ভাগ করতে হয়)।
+Bangla phonetic-এ ওটা কাজ করে কিনা প্রমাণ পাওয়া যায়নি।
+[নাম প্রমাণিত, Bangla-তে ব্যবহার অপ্রমাণিত]
+
+একইভাবে native-এ TransliterationRewriter আর
+TransliteratedNbestGenerator নাম আছে, কিন্তু ওগুলো Mozc
+(Japanese engine) থেকে আসা — Bangla phonetic-এর পথে ওগুলোই
+ব্যবহৃত হয় কিনা প্রমাণ পাওয়া যায়নি।
+
+
+৮. কোন code কোথায় — সারসংক্ষেপ
+-------------------------------
+- Java entry point:
+  com/google/android/keyboard/client/delight5/Decoder.java
+  method: loadLanguageModel, unloadLanguageModel,
+  setKeyboardLayout, decode, finishComposing, abortComposing,
+  preemptiveDecode, checkSpelling, checkWords,
+  flushPersonalizedDataToDisk, forgetTermsFromUserHistory,
+  isLanguageModelCompatible, getLmContentVersion
+- Native engine: lib/arm64-v8a/libintegrated_shared_object.so
+  (Delight decoder; JNI method-গুলো *Native নামে, যেমন
+  decodeNative, finishComposingNative,
+  decompressFstLanguageModelNative)
+- Pack manager: defpackage/gfa.java (SuperDelightManager)
+- Data: bn-XU .dict pack (FST — mapping + LM)
+- Decompile: workspace/downloads/gboard/decompiled/
+
+
+৯. যা জানা যায়নি
+-----------------
+- Exact score weight আর threshold: native code ও pack data-র
+  ভেতরে, jadx decompile-এ দেখা যায় না। তাই "কয় অক্ষরে বাংলা
+  হবে" — এর কোনো নির্দিষ্ট সংখ্যা বলা যায় না; এটা score-এর
+  ওপর নির্ভরশীল।
+- bn-XU FST-র ভেতরের exact গঠন (কতগুলো শব্দ, n-gram-এর
+  ক্রম) খুলে দেখা হয়নি।
+- TransliterationRewriter Bangla পথে ব্যবহৃত হয় কিনা
+  অপ্রমাণিত।
+
+
+১০. নিজে বানাতে হলে এই mechanism-এর সরল রূপ
+---------------------------------------------
+Gboard-এর নকশা থেকে নেওয়ার মতো মূল ধারণাগুলো:
+  ১. Roman input buffer আলাদা রাখো; বাংলা রূপ শুধু
+     composing হিসেবে দেখাও।
+  ২. Candidate দুই ধরনের রাখো: transliterated (বাংলা) আর
+     literal (Roman) — literal সবসময় থাকবে।
+  ৩. প্রতিটা candidate-কে score দাও: শব্দের প্রচলন +
+     আগের শব্দের সঙ্গে মিল + input-এর সঙ্গে মিল।
+  ৪. Top candidate-টাই composing text; score বদলালেই
+     composing বদলে যাবে — এটাই "automatic বাংলা হয়ে
+     যাওয়া"।
+  ৫. Commit হলে (tap/space) শব্দটা শিখে নাও; পরের বার
+     তার score বাড়িয়ে দাও।
+  ৬. Mapping আর LM একই data structure-এ (FST/trie) রাখলে
+     একই decoder সব ভাষায় চলবে; ভাষা বদল মানে data বদল।

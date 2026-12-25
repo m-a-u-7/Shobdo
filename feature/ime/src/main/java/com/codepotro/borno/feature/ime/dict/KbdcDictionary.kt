@@ -4,7 +4,7 @@ import java.util.PriorityQueue
 
 /**
  * Pure-Kotlin reader for Kiebord's compact big-endian KBDC v4/v5 binary Trie dictionaries
- * (`bn.dict` with 156,762 words / 7,380 bigrams and `en.dict` with 120,373 words / 352,308 bigrams).
+ * (`bn.dict` with 237,958 words / 7,380 bigrams and `en.dict` with 120,373 words / 352,308 bigrams).
  * Used automatically when the Rust native library `libborno_engine.so` is unavailable.
  */
 class KbdcDictionary private constructor(
@@ -22,6 +22,7 @@ class KbdcDictionary private constructor(
     private val bigramHeadNodesOff: Int,
     private val bigramRunStartOff: Int,
     private val bigramFollowersOff: Int,
+    private val bigramFreqsOff: Int,
     private val bigramHeadCount: Int
 ) {
     private val checkpointCount = (nodeCount ushr CHECKPOINT_SHIFT) + 1
@@ -69,6 +70,28 @@ class KbdcDictionary private constructor(
     private fun freq(node: Int): Int = bytes[freqOff + node].toInt() and 0xFF
 
     private fun maxSubtreeFreq(node: Int): Int = bytes[maxSubtreeOff + node].toInt() and 0xFF
+
+    internal fun rootNode(): Int = 0
+
+    internal fun isWordAt(node: Int): Boolean = node in 1 until nodeCount && isWord(node)
+
+    internal fun freqAt(node: Int): Int = if (node in 0 until nodeCount) freq(node) else 0
+
+    internal fun maxSubtreeFreqAt(node: Int): Int = if (node in 0 until nodeCount) maxSubtreeFreq(node) else 0
+
+    internal fun childStartAt(node: Int): Int = if (node in 0 until nodeCount) childStart(node) else 0
+
+    internal fun childCountAt(node: Int): Int = if (node in 0 until nodeCount) childCount(node) else 0
+
+    internal fun edgeLabelAt(edge: Int): Int = edgeLabel(edge)
+
+    internal fun findChild(node: Int, unit: Int): Int = child(node, unit)
+
+    fun wordFreq(word: String): Int {
+        if (word.isBlank()) return 0
+        val node = findNode(word.trim())
+        return if (node > 0 && isWord(node)) freq(node) else 0
+    }
 
     private fun child(node: Int, unit: Int): Int {
         val start = childStart(node)
@@ -218,6 +241,40 @@ class KbdcDictionary private constructor(
             }
         }
         return results
+    }
+
+    fun predictNextWithScores(prevWord: String, limit: Int = 24): Map<String, Int> {
+        val clean = prevWord.trim()
+        if (clean.isEmpty() || limit <= 0) return emptyMap()
+        var headNode = findNode(clean.lowercase())
+        if (headNode < 0 || !isWord(headNode)) {
+            headNode = findNode(clean)
+        }
+        if (headNode < 0 || !isWord(headNode)) return emptyMap()
+
+        val headIdx = findBigramHead(headNode)
+        if (headIdx < 0) return emptyMap()
+
+        val start = readU32BE(bigramRunStartOff + headIdx * 4)
+        val end = readU32BE(bigramRunStartOff + (headIdx + 1) * 4)
+        val count = minOf(end - start, limit)
+        if (count <= 0) return emptyMap()
+
+        val scores = HashMap<String, Int>(count)
+        for (i in 0 until count) {
+            val idx = start + i
+            val followerNode = readU32BE(bigramFollowersOff + idx * 4)
+            val word = wordAtNode(followerNode)
+            if (!word.isNullOrEmpty()) {
+                val bFreq = if (bigramFreqsOff > 0 && bigramFreqsOff + idx < bytes.size) {
+                    bytes[bigramFreqsOff + idx].toInt() and 0xFF
+                } else {
+                    (limit - i) * 10
+                }
+                scores[word] = bFreq
+            }
+        }
+        return scores
     }
 
     private class SearchItem(
@@ -443,6 +500,7 @@ class KbdcDictionary private constructor(
                 bigramHeadNodesOff = offsets[7],
                 bigramRunStartOff = offsets[8],
                 bigramFollowersOff = offsets[9],
+                bigramFreqsOff = offsets[10],
                 bigramHeadCount = bigramHeadCount
             )
         }

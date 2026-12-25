@@ -46,6 +46,8 @@ object NativeEngine {
         } else input
     }
 
+    internal fun getFallbackDict(lang: String): KbdcDictionary? = resolveFallbackDict(lang)
+
     private fun resolveFallbackDict(lang: String): KbdcDictionary? {
         if (fallbackDicts.isEmpty()) return null
         val normalized = lang.lowercase().trim()

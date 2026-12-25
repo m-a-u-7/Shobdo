@@ -205,6 +205,12 @@ fun SettingsMainScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        GoogleAccountHomeCard(
+            onOpenBackupRestore = { onNavigate(SettingsScreen.BackupRestore) }
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
         SettingsGroup {
             SettingsNavigationItem(
                 title = "Appearance & Themes",

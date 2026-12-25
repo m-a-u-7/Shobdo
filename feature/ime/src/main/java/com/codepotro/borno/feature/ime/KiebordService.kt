@@ -503,6 +503,7 @@ class KiebordService : InputMethodService() {
             }
         }
         lifecycleOwner.onCreate()
+        com.codepotro.borno.feature.ime.ai.ImeAppCheckHelper.ensureConfiguredFromIme(this)
         EmojiFontManager.initEmojiCompat(this)
         hardwareKeyboardDetector = HardwareKeyboardDetector(this) { connected ->
             isHardwareKeyboardConnected = connected
@@ -2116,20 +2117,35 @@ class KiebordService : InputMethodService() {
                                         ic.deleteSurroundingText(1, 0)
                                     }
                                 }
-                                translitMgr.handleCharacter(text)
+                                if (translitMgr is com.codepotro.borno.feature.ime.translit.GenericTransliterationManager &&
+                                    (activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO || activeLayout.id == KiebordPreferences.LAYOUT_BN_AVRO)
+                                ) {
+                                    translitMgr.appendRawInput(text)
+                                } else {
+                                    translitMgr.handleCharacter(text)
+                                }
                             } finally {
                                 ic.endBatchEdit()
                             }
                         } else {
                             val translitMgr = getTransliterationManager()
-                            val word = translitMgr.currentTransliteration.trim().trimEnd { isPunctuationChar(it) }
+                            val rawWord = translitMgr.currentRawInput
+                            val primaryShown = if (translitMgr.isComposing) {
+                                activeSuggestions.firstOrNull { it.isPrimary && (it.rawInput == rawWord || it.rawInput == null) }?.text
+                                    ?: translitMgr.currentTransliteration
+                            } else ""
+                            val word = primaryShown.trim().trimEnd { isPunctuationChar(it) }
                             if (canLearnFromCurrentEditor() && preferencesState.learnedWordsEnabled && !activeLayout.noLearnedWords && !primaryAlphaLayout.noLearnedWords &&
                                 translitMgr.isComposing && word.length >= UserDictionaryRepository.MIN_LEARN_LENGTH
                             ) {
                                 val prevWord = getPrecedingWord(excludeComposing = true)
                                 userDictionaryRepo.recordWord(word, prevWord)
                             }
-                            finishComposing()
+                            if (translitMgr is com.codepotro.borno.feature.ime.translit.GenericTransliterationManager && translitMgr.isComposing && primaryShown.isNotEmpty()) {
+                                translitMgr.commitCustom(primaryShown)
+                            } else {
+                                finishComposing()
+                            }
                             commitCharacterWithPunctuationHandling(ic, text)
                         }
                     }
@@ -2355,9 +2371,19 @@ class KiebordService : InputMethodService() {
                     return
                 }
 
-                if (!isPass && isTransliterationLayout() && getTransliterationManager().handleDelete()) {
-                    if (!isDirect) updateSuggestions() else activeSuggestions = emptyList()
-                    return
+                if (!isPass && isTransliterationLayout()) {
+                    val translitMgr = getTransliterationManager()
+                    val deleted = if (translitMgr is com.codepotro.borno.feature.ime.translit.GenericTransliterationManager &&
+                        (activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO || activeLayout.id == KiebordPreferences.LAYOUT_BN_AVRO)
+                    ) {
+                        translitMgr.deleteRawInput()
+                    } else {
+                        translitMgr.handleDelete()
+                    }
+                    if (deleted) {
+                        if (!isDirect) updateSuggestions() else activeSuggestions = emptyList()
+                        return
+                    }
                 }
 
                 if (isDirect) {
@@ -2565,18 +2591,16 @@ class KiebordService : InputMethodService() {
                     val shortcutMatch = if (raw.isNotBlank()) {
                         personalDictionaryRepo.getShortcutMatches(raw, "bn").firstOrNull()?.word
                     } else null
-                    val aiPrimaryCandidate = if (preferencesState.phoneticAutoCorrect && shortcutMatch == null) {
+                    val primaryCandidate = if (shortcutMatch == null) {
                         activeSuggestions.firstOrNull { cand ->
                             cand.isPrimary &&
-                                cand.rawInput == raw &&
-                                !cand.isEnglishOverride &&
+                                (cand.rawInput == raw || cand.rawInput == null) &&
                                 cand.text.isNotBlank() &&
-                                !containsLatinText(cand.text) &&
                                 !cand.text.all { isPunctuationChar(it) }
                         }?.text
                     } else null
-                    val literalTranslit = translitMgr.currentTransliteration
-                    val committed = shortcutMatch ?: aiPrimaryCandidate ?: literalTranslit
+                    val literalTranslit = NativeEngine.transliterateSafe(activeLayout.id, raw)
+                    val committed = shortcutMatch ?: primaryCandidate ?: translitMgr.currentTransliteration
                     val cleanCommitted = committed.trim().trimEnd { isPunctuationChar(it) }
                     if (canLearnFromCurrentEditor() && preferencesState.learnedWordsEnabled && !activeLayout.noLearnedWords && !primaryAlphaLayout.noLearnedWords &&
                         cleanCommitted.length >= UserDictionaryRepository.MIN_LEARN_LENGTH
@@ -2585,7 +2609,7 @@ class KiebordService : InputMethodService() {
                         userDictionaryRepo.recordWord(cleanCommitted, prevWord)
                     }
                     ic.commitText(committed + " ", 1)
-                    if (aiPrimaryCandidate != null && aiPrimaryCandidate != literalTranslit && raw.isNotBlank()) {
+                    if (committed != literalTranslit && committed != raw && raw.isNotBlank()) {
                         lastAutoCorrectUndo = AutoCorrectUndoState(
                             committedWithSpace = "$committed ",
                             originalRaw = raw,
@@ -4086,6 +4110,8 @@ class KiebordService : InputMethodService() {
         if (translitMgr.isComposing) {
             if (prefAutoSpaceEnabled) {
                 translitMgr.commitCustom(textToCommit)
+            } else if (translitMgr is com.codepotro.borno.feature.ime.translit.GenericTransliterationManager) {
+                translitMgr.setDisplayedComposing(candidateText)
             } else {
                 translitMgr.setCustomComposing(candidateText)
             }
@@ -4371,149 +4397,124 @@ class KiebordService : InputMethodService() {
             val translitMgr = getTransliterationManager()
             if (translitMgr.isComposing) {
                 val raw = translitMgr.currentRawInput
-                val translit = translitMgr.currentTransliteration
-                val primaryWord = if (translit.isNotEmpty() && !containsLatinText(translit)) {
-                    translit
-                } else ""
-
-                val list = mutableListOf<SuggestionCandidate>()
+                val prevWord = getPrecedingWord(excludeComposing = true)
+                val bnDict = NativeEngine.getFallbackDict("bn")
+                val enDict = NativeEngine.getFallbackDict("en")
 
                 val personalShortcuts = if (raw.isNotBlank()) {
                     personalDictionaryRepo.getShortcutMatches(raw, "bn")
                 } else emptyList()
-
-                if (personalShortcuts.isNotEmpty()) {
-                    for (entry in personalShortcuts) {
-                        if (list.none { it.text == entry.word }) {
-                            list.add(SuggestionCandidate(text = entry.word, isPrimary = list.isEmpty(), rawInput = raw, isLearned = true))
-                        }
-                    }
-                    if (list.none { it.text == raw }) {
-                        list.add(SuggestionCandidate(text = raw, isPrimary = false, rawInput = raw))
-                    }
-                } else {
-                    if (preferencesState.bengaliShowRawInputCandidate && raw.isNotBlank()) {
-                        list.add(SuggestionCandidate(text = raw, isPrimary = false, rawInput = raw))
-                    }
-                }
+                val personalShortcutWord = personalShortcuts.firstOrNull()?.word
 
                 val isBornoRememberedChoice = preferencesState.bornoRememberSuggestionChoice &&
                         activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO &&
                         bornoSuggestionChoiceRepo.hasChoice(raw)
+                val rememberedChoiceWord = if (isBornoRememberedChoice) {
+                    bornoSuggestionChoiceRepo.getChoice(raw)
+                } else null
 
-                if (primaryWord.isNotEmpty() && list.none { it.text == primaryWord }) {
-                    list.add(
-                        SuggestionCandidate(
-                            text = primaryWord,
-                            isPrimary = list.none { it.isPrimary },
-                            rawInput = raw,
-                            isLearned = isBornoRememberedChoice
-                        )
+                val useGboardDecoder = bnDict != null &&
+                    (activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO || activeLayout.id == KiebordPreferences.LAYOUT_BN_AVRO)
+
+                val list = mutableListOf<SuggestionCandidate>()
+                if (useGboardDecoder) {
+                    val translitLiteral = NativeEngine.transliterateSafe(activeLayout.id, raw)
+                    val learnedCompletions = if (preferencesState.learnedWordsEnabled && translitLiteral.isNotEmpty()) {
+                        userDictionaryRepo.getCompletions(translitLiteral, 5) { !containsLatinText(it) }
+                    } else emptyList()
+                    val userNextWords = if (preferencesState.learnedWordsEnabled && prevWord.isNotBlank()) {
+                        userDictionaryRepo.getNextWords(prevWord, 8) { !containsLatinText(it) }
+                    } else emptyList()
+
+                    val decodeResult = com.codepotro.borno.feature.ime.dict.GboardPhoneticDecoder.decode(
+                        rawInput = raw,
+                        prevWord = prevWord,
+                        bnDict = bnDict,
+                        enDict = enDict,
+                        smartPhoneticEnabled = preferencesState.bengaliSmartPhonetic && preferencesState.phoneticAutoCorrect,
+                        showRawInputCandidate = preferencesState.bengaliShowRawInputCandidate,
+                        rememberedChoice = rememberedChoiceWord,
+                        personalShortcut = personalShortcutWord,
+                        userLearnedWords = learnedCompletions,
+                        userDictFreq = { w ->
+                            if (preferencesState.learnedWordsEnabled) userDictionaryRepo.getWordFrequency(w) else 0
+                        },
+                        userBigramWords = userNextWords,
+                        literalTransliterator = { input -> NativeEngine.transliterateSafe(activeLayout.id, input) },
+                        alternativesProvider = { input -> NativeEngine.queryTransliterationAlternatives(activeLayout.id, input) },
+                        limit = 12
                     )
-                }
 
-                if (isBornoRememberedChoice && NativeEngine.isTransliterationAvailable(activeLayout.id)) {
-                    val defaultTranslit = NativeEngine.transliterateSafe(activeLayout.id, raw)
-                    if (defaultTranslit.isNotEmpty() && defaultTranslit != primaryWord && !containsLatinText(defaultTranslit) && list.none { it.text == defaultTranslit }) {
-                        list.add(SuggestionCandidate(text = defaultTranslit, isPrimary = false, rawInput = raw))
+                    (translitMgr as? com.codepotro.borno.feature.ime.translit.GenericTransliterationManager)
+                        ?.setDisplayedComposing(decodeResult.composingText)
+
+                    for (entry in personalShortcuts.drop(1)) {
+                        if (list.none { it.text == entry.word }) {
+                            list.add(SuggestionCandidate(text = entry.word, isPrimary = false, rawInput = raw, isLearned = true))
+                        }
                     }
-                }
+                    list.addAll(decodeResult.candidates)
 
-                val personalPrefixes = (if (raw.isNotBlank()) personalDictionaryRepo.getPrefixMatches(raw, "bn", 3) else emptyList()) +
-                        (if (primaryWord.isNotEmpty()) personalDictionaryRepo.getPrefixMatches(primaryWord, "bn", 3) else emptyList())
-                for (entry in personalPrefixes) {
-                    if (list.size < 12 && list.none { it.text == entry.word }) {
-                        list.add(SuggestionCandidate(text = entry.word, isPrimary = false, isLearned = true))
+                    val personalPrefixes = (if (raw.isNotBlank()) personalDictionaryRepo.getPrefixMatches(raw, "bn", 3) else emptyList()) +
+                            (if (decodeResult.composingText.isNotEmpty()) personalDictionaryRepo.getPrefixMatches(decodeResult.composingText, "bn", 3) else emptyList())
+                    for (entry in personalPrefixes) {
+                        if (list.size < 12 && list.none { it.text == entry.word }) {
+                            list.add(SuggestionCandidate(text = entry.word, isPrimary = false, rawInput = raw, isLearned = true))
+                        }
                     }
-                }
+                } else {
+                    val translit = translitMgr.currentTransliteration
+                    val primaryWord = if (translit.isNotEmpty() && !containsLatinText(translit)) translit else ""
 
-                // 2b. If phonetic auto-correct modified the word, offer literal uncorrected transliteration as alternative candidate
-                if (preferencesState.phoneticAutoCorrect && (activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO || activeLayout.id == KiebordPreferences.LAYOUT_BN_AVRO)) {
-                    val literalTranslit = NativeEngine.transliterateSafe(activeLayout.id, raw)
-                    if (literalTranslit.isNotEmpty() && literalTranslit != primaryWord && !containsLatinText(literalTranslit)) {
-                        list.add(SuggestionCandidate(text = literalTranslit, isPrimary = false, rawInput = raw))
+                    if (personalShortcuts.isNotEmpty()) {
+                        for (entry in personalShortcuts) {
+                            if (list.none { it.text == entry.word }) {
+                                list.add(SuggestionCandidate(text = entry.word, isPrimary = list.isEmpty(), rawInput = raw, isLearned = true))
+                            }
+                        }
+                        if (list.none { it.text == raw }) {
+                            list.add(SuggestionCandidate(text = raw, isPrimary = false, rawInput = raw))
+                        }
+                    } else if (preferencesState.bengaliShowRawInputCandidate && raw.isNotBlank()) {
+                        list.add(SuggestionCandidate(text = raw, isPrimary = false, rawInput = raw))
                     }
-                }
 
-                val phoneticAlts = if (raw.isNotBlank() && (activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO || activeLayout.id == KiebordPreferences.LAYOUT_BN_AVRO)) {
-                    NativeEngine.queryTransliterationAlternatives(activeLayout.id, raw)
-                        .filter { it.isNotEmpty() && it != primaryWord && !containsLatinText(it) }
-                } else emptyList()
-
-                // 3. User learned words matching primary transliteration prefix or phonetic alternatives
-                // Prioritize personalized learned vocabulary immediately after primary transliteration (like in English)
-                if (preferencesState.learnedWordsEnabled) {
-                    val learnedCandidates = mutableListOf<String>()
-
-                    // Match completions for primary transliteration prefix (e.g. "আম" -> "আমাদের", "আমার")
-                    if (primaryWord.isNotEmpty()) {
-                        learnedCandidates.addAll(
-                            userDictionaryRepo.getCompletions(primaryWord, 5) { !containsLatinText(it) }
+                    if (primaryWord.isNotEmpty() && list.none { it.text == primaryWord }) {
+                        list.add(
+                            SuggestionCandidate(
+                                text = primaryWord,
+                                isPrimary = list.none { it.isPrimary },
+                                rawInput = raw,
+                                isLearned = isBornoRememberedChoice
+                            )
                         )
                     }
 
-                    // Check exact learned matches and prefix completions for phonetic alternatives
+                    val phoneticAlts = if (raw.isNotBlank() && (activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO || activeLayout.id == KiebordPreferences.LAYOUT_BN_AVRO)) {
+                        NativeEngine.queryTransliterationAlternatives(activeLayout.id, raw)
+                            .filter { it.isNotEmpty() && it != primaryWord && !containsLatinText(it) }
+                    } else emptyList()
+
                     for (alt in phoneticAlts) {
-                        if (userDictionaryRepo.isLearned(alt)) {
-                            learnedCandidates.add(alt)
-                        }
-                        learnedCandidates.addAll(
-                            userDictionaryRepo.getCompletions(alt, 2) { !containsLatinText(it) }
-                        )
-                    }
-
-                    for (w in learnedCandidates.distinct()) {
-                        if (w != primaryWord && list.size < 12 && list.none { it.text == w }) {
-                            list.add(SuggestionCandidate(text = w, isPrimary = false))
+                        if (list.size < 12 && list.none { it.text == alt } &&
+                            (userDictionaryRepo.isLearned(alt) || NativeEngine.isDictionaryWord(alt, "bn"))
+                        ) {
+                            list.add(SuggestionCandidate(text = alt, isPrimary = false, rawInput = raw))
                         }
                     }
-                }
 
-                // 4. Phonetic transliteration alternatives for raw Latin input
-                val hasComplexKarLower = raw.contains("ou", ignoreCase = true) ||
-                        raw.contains("oi", ignoreCase = true) ||
-                        (raw.contains("ri") && !raw.contains("rri"))
-                for ((idx, alt) in phoneticAlts.withIndex()) {
-                    if (list.size < 12 && list.none { it.text == alt }) {
-                        val isLearned = userDictionaryRepo.isLearned(alt)
-                        val isDirectComplexKarAlt = hasComplexKarLower && idx == 0
-                        val isDictWord = isLearned || isDirectComplexKarAlt || NativeEngine.isDictionaryWord(alt, "bn")
-                        if (isDictWord) {
-                            list.add(SuggestionCandidate(text = alt, isPrimary = false))
-                        }
-                    }
-                }
-
-                // 5. Dictionary completions from bn.dict matching primary transliteration prefix
-                if (primaryWord.isNotEmpty() && list.size < 12) {
-                    val dictMatches = if (preferencesState.bengaliSmartPhonetic && activeLayout.id == KiebordPreferences.LAYOUT_BN_BORNO) {
-                        NativeEngine.querySuggestions(primaryWord, activeLayout.id, 12)
-                    } else {
-                        NativeEngine.querySuggestions(primaryWord, "bn_exact", 12)
-                    }.filter { it != primaryWord && !containsLatinText(it) }
-
-                    for (match in dictMatches) {
-                        if (list.size < 12 && list.none { it.text == match }) {
-                            list.add(SuggestionCandidate(text = match, isPrimary = false))
-                        }
-                    }
-                    // If literal transliteration has very few dictionary hits (likely a Banglish typo),
-                    // query bn.dict completions for the top fuzzy phonetic alternatives too.
-                    if (dictMatches.size < 3 && list.size < 12 && phoneticAlts.isNotEmpty()) {
-                        for (alt in phoneticAlts.take(3)) {
-                            if (list.size >= 12) break
-                            val altMatches = NativeEngine.querySuggestions(alt, "bn", 3)
-                                .filter { it != primaryWord && !containsLatinText(it) }
-                            for (m in altMatches) {
-                                if (list.size < 12 && list.none { it.text == m }) {
-                                    list.add(SuggestionCandidate(text = m, isPrimary = false, rawInput = raw))
-                                }
+                    if (primaryWord.isNotEmpty() && list.size < 12) {
+                        val dictMatches = NativeEngine.querySuggestions(primaryWord, activeLayout.id, 12)
+                            .filter { it != primaryWord && !containsLatinText(it) }
+                        for (match in dictMatches) {
+                            if (list.size < 12 && list.none { it.text == match }) {
+                                list.add(SuggestionCandidate(text = match, isPrimary = false, rawInput = raw))
                             }
                         }
                     }
                 }
 
-                // 6. Offline English word detection for mixed Banglish-English typing (e.g. "phone", "meet"->"meeting")
+                // Offline English completions for mixed Banglish-English typing (e.g. "meet"->"meeting")
                 if (raw.length >= 3 && raw.all { it in 'a'..'z' || it in 'A'..'Z' } && list.size < 12) {
                     val rawLower = raw.lowercase()
                     val enMatches = NativeEngine.querySuggestions(rawLower, "en", 3)
@@ -4930,7 +4931,15 @@ class KiebordService : InputMethodService() {
             precedingContext = contextBefore,
             currentInput = typedInput
         )?.let { cached ->
-            activeSuggestions = mergeAiSuggestions(baseCandidates, cached, typedInput, isBengaliPhonetic)
+            val merged = mergeAiSuggestions(baseCandidates, cached, typedInput, isBengaliPhonetic)
+            activeSuggestions = merged
+            if (isBengaliPhonetic && typedInput.isNotEmpty()) {
+                val mgr = getTransliterationManager() as? com.codepotro.borno.feature.ime.translit.GenericTransliterationManager
+                val topWord = merged.firstOrNull { it.isPrimary }?.text
+                if (mgr != null && mgr.isComposing && mgr.currentRawInput == typedInput && !topWord.isNullOrEmpty() && !containsLatinText(topWord)) {
+                    mgr.setDisplayedComposing(topWord)
+                }
+            }
             return
         }
 
@@ -4951,7 +4960,15 @@ class KiebordService : InputMethodService() {
                             result.output.englishWords.isNotEmpty() ||
                             result.output.punctuation.isNotEmpty())
                     ) {
-                        activeSuggestions = mergeAiSuggestions(baseCandidates, result.output, typedInput, isBengaliPhonetic)
+                        val merged = mergeAiSuggestions(baseCandidates, result.output, typedInput, isBengaliPhonetic)
+                        activeSuggestions = merged
+                        if (isBengaliPhonetic && typedInput.isNotEmpty()) {
+                            val mgr = getTransliterationManager() as? com.codepotro.borno.feature.ime.translit.GenericTransliterationManager
+                            val topWord = merged.firstOrNull { it.isPrimary }?.text
+                            if (mgr != null && mgr.isComposing && mgr.currentRawInput == typedInput && !topWord.isNullOrEmpty() && !containsLatinText(topWord)) {
+                                mgr.setDisplayedComposing(topWord)
+                            }
+                        }
                     }
                 }
                 is AiSuggestionResult.Error -> {

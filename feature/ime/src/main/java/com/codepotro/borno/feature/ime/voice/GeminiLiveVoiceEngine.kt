@@ -8,6 +8,7 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.codepotro.borno.feature.ime.ai.ImeAppCheckHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.ai
@@ -44,11 +45,12 @@ import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * Simple real-time voice typing engine backed by the Gemini Live API via Firebase AI Logic.
+ * Real-time voice typing engine backed by the Gemini Live API via Firebase AI Logic.
  *
- * Captures 16 kHz mono 16-bit PCM microphone audio (the native Gemini Live input format),
- * streams it directly over a LiveSession WebSocket, and emits incremental input audio
- * transcriptions directly to the keyboard editor while ignoring any model audio replies.
+ * Captures 16 kHz mono 16-bit PCM microphone audio, streams it over a LiveSession WebSocket,
+ * and emits incremental input audio transcriptions directly to the keyboard editor. Includes
+ * automatic model failover (PRIMARY -> FALLBACK) on both connect() and setup/first-frame
+ * server channel closures, and hands off cleanly to system speech recognition if Live cannot run.
  */
 @OptIn(PublicPreviewAPI::class)
 class GeminiLiveVoiceEngine(private val context: Context) {
@@ -62,6 +64,12 @@ class GeminiLiveVoiceEngine(private val context: Context) {
     var onPartialResult: ((String) -> Unit)? = null
     var onFinalResult: ((String) -> Unit)? = null
     var onSpeechDismissed: (() -> Unit)? = null
+
+    /**
+     * Invoked on the Main thread if Gemini Live fails before emitting any transcript.
+     * Return true if the caller took over with a fallback voice recognizer (e.g., SpeechRecognizer).
+     */
+    var onFallbackToSystemSpeech: ((String) -> Boolean)? = null
 
     @Volatile
     private var isActiveSession = false
@@ -90,11 +98,21 @@ class GeminiLiveVoiceEngine(private val context: Context) {
 
         sessionJob = scope.launch {
             var reconnectAttempts = 0
+            var triedFallbackModel = false
+            var hasReceivedTranscript = false
+            var currentModelName = PRIMARY_MODEL
+            var includeSystemInstruction = true
+            var handedOffToFallback = false
+
             while (isActive && isActiveSession) {
                 var goAwayReceived = false
                 try {
                     ensureFirebaseInitialized()
-                    val session = connectWithFailover(layoutLanguage)
+                    val session = connectModel(
+                        modelName = currentModelName,
+                        layoutLanguage = layoutLanguage,
+                        includeSystemInstruction = includeSystemInstruction
+                    )
                     activeSession = session
 
                     if (!isActive || !isActiveSession) {
@@ -119,6 +137,7 @@ class GeminiLiveVoiceEngine(private val context: Context) {
                                 is LiveServerContent -> {
                                     val chunk = message.inputTranscription?.text
                                     if (!chunk.isNullOrEmpty()) {
+                                        hasReceivedTranscript = true
                                         val partialText = appendTranscriptChunk(chunk)
                                         if (partialText.isNotEmpty()) {
                                             postOnMain {
@@ -137,7 +156,7 @@ class GeminiLiveVoiceEngine(private val context: Context) {
                                     goAwayReceived = true
                                 }
                                 else -> {
-                                    // Ignore audio playback/tool/other frames for pure dictation.
+                                    // Ignore model audio/tool frames for pure dictation.
                                 }
                             }
                             if (goAwayReceived) {
@@ -153,7 +172,6 @@ class GeminiLiveVoiceEngine(private val context: Context) {
 
                     if (!isActiveSession) break
                     finalizeCurrentTurn()
-                    // Server closed normally; wait briefly before exiting or let user tap again.
                     break
                 } catch (_: GoAwayReconnectException) {
                     finalizeCurrentTurn()
@@ -165,7 +183,20 @@ class GeminiLiveVoiceEngine(private val context: Context) {
                     }
                     _state.value = VoiceInputState.Listening("Reconnecting...")
                 } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (!isActiveSession) break
+                    if (!triedFallbackModel) {
+                        Log.w(TAG, "Live model $currentModelName timed out; retrying with $FALLBACK_MODEL", e)
+                        triedFallbackModel = true
+                        currentModelName = FALLBACK_MODEL
+                        _state.value = VoiceInputState.Listening("Retrying...")
+                        continue
+                    }
                     Log.e(TAG, "Gemini Live connection timed out", e)
+                    if (!hasReceivedTranscript && trySystemSpeechFallback("Gemini Live timed out. Using device voice.")) {
+                        handedOffToFallback = true
+                        break
+                    }
                     showErrorAndStop("Gemini Live timed out. Check your connection.")
                     break
                 } catch (e: CancellationException) {
@@ -176,13 +207,30 @@ class GeminiLiveVoiceEngine(private val context: Context) {
                     break
                 } catch (e: Exception) {
                     if (!isActiveSession) break
+
+                    // If the server closed the WebSocket right after connect/setup before any transcript,
+                    // fail over to the fallback Live model first (and without extra setup instructions if needed).
+                    if (!hasReceivedTranscript && !triedFallbackModel && isFailoverEligible(e)) {
+                        Log.w(TAG, "Live model $currentModelName failed (${e.message}); trying $FALLBACK_MODEL", e)
+                        triedFallbackModel = true
+                        currentModelName = FALLBACK_MODEL
+                        includeSystemInstruction = !isChannelClosedError(e)
+                        _state.value = VoiceInputState.Listening("Switching model...")
+                        continue
+                    }
+
                     Log.e(TAG, "Gemini Live voice typing failed", e)
-                    showErrorAndStop(friendlyErrorMessage(e))
+                    val friendly = friendlyErrorMessage(e)
+                    if (!hasReceivedTranscript && trySystemSpeechFallback(friendly)) {
+                        handedOffToFallback = true
+                        break
+                    }
+                    showErrorAndStop(friendly)
                     break
                 }
             }
 
-            if (isActiveSession) {
+            if (isActiveSession && !handedOffToFallback) {
                 finalizeCurrentTurn()
                 isActiveSession = false
                 if (_state.value !is VoiceInputState.Error) {
@@ -199,6 +247,21 @@ class GeminiLiveVoiceEngine(private val context: Context) {
 
     fun destroy() {
         stopInternal(emitDismiss = false, resetToIdle = true)
+    }
+
+    private fun trySystemSpeechFallback(reason: String): Boolean {
+        val callback = onFallbackToSystemSpeech ?: return false
+        isActiveSession = false
+        stopAudioRecord()
+        activeSession = null
+        takePendingTranscript()
+        mainHandler.post {
+            val handled = callback.invoke(reason)
+            if (!handled && _state.value !is VoiceInputState.Error) {
+                showErrorAndStop(reason)
+            }
+        }
+        return true
     }
 
     private fun stopInternal(emitDismiss: Boolean, resetToIdle: Boolean) {
@@ -236,31 +299,29 @@ class GeminiLiveVoiceEngine(private val context: Context) {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
+        ImeAppCheckHelper.ensureConfiguredFromIme(context)
     }
 
-    private suspend fun connectWithFailover(layoutLanguage: String): LiveSession {
-        try {
-            return withTimeout(PRIMARY_CONNECT_TIMEOUT_MS) {
-                createLiveModel(PRIMARY_MODEL, layoutLanguage).connect()
-            }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary Live model $PRIMARY_MODEL timed out; falling back to $FALLBACK_MODEL", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientFailure(e)) {
-                throw e
-            }
-            Log.w(TAG, "Primary Live model $PRIMARY_MODEL unavailable; falling back to $FALLBACK_MODEL", e)
+    private suspend fun connectModel(
+        modelName: String,
+        layoutLanguage: String,
+        includeSystemInstruction: Boolean
+    ): LiveSession {
+        val timeoutMs = if (modelName == PRIMARY_MODEL) {
+            PRIMARY_CONNECT_TIMEOUT_MS
+        } else {
+            FALLBACK_CONNECT_TIMEOUT_MS
         }
-
-        return withTimeout(FALLBACK_CONNECT_TIMEOUT_MS) {
-            createLiveModel(FALLBACK_MODEL, layoutLanguage).connect()
+        return withTimeout(timeoutMs) {
+            createLiveModel(modelName, layoutLanguage, includeSystemInstruction).connect()
         }
     }
 
-    private fun createLiveModel(modelName: String, layoutLanguage: String) =
+    private fun createLiveModel(
+        modelName: String,
+        layoutLanguage: String,
+        includeSystemInstruction: Boolean
+    ) = if (includeSystemInstruction) {
         Firebase.ai(backend = GenerativeBackend.googleAI()).liveModel(
             modelName = modelName,
             generationConfig = liveGenerationConfig {
@@ -277,18 +338,32 @@ class GeminiLiveVoiceEngine(private val context: Context) {
                 )
             }
         )
+    } else {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).liveModel(
+            modelName = modelName,
+            generationConfig = liveGenerationConfig {
+                responseModality = ResponseModality.AUDIO
+                inputAudioTranscription = AudioTranscriptionConfig()
+            }
+        )
+    }
 
-    private fun isTransientFailure(e: Exception): Boolean {
+    private fun isChannelClosedError(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase(Locale.ROOT)
+        return "channel" in message || "closed" in message || "websocket" in message
+    }
+
+    private fun isFailoverEligible(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         val message = e.message.orEmpty().lowercase(Locale.ROOT)
         if ("app check" in message || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(message)) {
             return false
         }
         if (e is ServerException) {
-            return TRANSIENT_HTTP_REGEX.containsMatchIn(message) ||
-                TRANSIENT_PHRASES.any { it in message }
+            return true
         }
-        return TRANSIENT_HTTP_REGEX.containsMatchIn(message) ||
+        return isChannelClosedError(e) ||
+            TRANSIENT_HTTP_REGEX.containsMatchIn(message) ||
             TRANSIENT_PHRASES.any { it in message }
     }
 
@@ -459,7 +534,6 @@ class GeminiLiveVoiceEngine(private val context: Context) {
             i += 2
         }
         val rms = sqrt(sumSquares / sampleCount).coerceAtLeast(1e-5)
-        // Map roughly [-50 dBFS, -10 dBFS] into [0f, 10f] to match SpeechRecognizer's rmsDb scale.
         val dbfs = (20.0 * log10(rms)).toFloat()
         return ((dbfs + 50f) / 4f).coerceIn(0f, 10f)
     }
@@ -481,7 +555,9 @@ class GeminiLiveVoiceEngine(private val context: Context) {
         val lower = raw.lowercase(Locale.ROOT)
         return when {
             "app check" in lower || "403" in lower ->
-                "Gemini App Check failed (403). Open Kiebord app first."
+                "Gemini Live blocked (App Check). Check internet/build."
+            "channel" in lower || "closed" in lower || "websocket" in lower ->
+                "Gemini Live disconnected. Check VPN/network or use Google Voice."
             "quota" in lower || "429" in lower || "resource_exhausted" in lower ->
                 "Gemini Live quota limit reached. Try again shortly."
             "unable to resolve host" in lower || "network" in lower || "socket" in lower ->
@@ -520,7 +596,11 @@ class GeminiLiveVoiceEngine(private val context: Context) {
             "rate limit",
             "too many requests",
             "deadline exceeded",
-            "not found"
+            "not found",
+            "channel",
+            "closed",
+            "websocket",
+            "reset"
         )
     }
 }

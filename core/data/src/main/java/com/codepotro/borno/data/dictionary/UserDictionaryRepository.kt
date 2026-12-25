@@ -291,6 +291,15 @@ class UserDictionaryRepository internal constructor(private val baseDir: File) {
     }
 
     /**
+     * Returns raw recorded usage frequency (including transient in-memory occurrences).
+     */
+    fun getWordFrequency(word: String): Int {
+        val clean = word.trim()
+        if (clean.isEmpty()) return 0
+        return (wordFrequencies[clean] ?: 0) + (gestureWords[clean] ?: 0)
+    }
+
+    /**
      * Unlearns and deletes a word from frequencies, gesture history, and bigram models.
      */
     fun unlearnWord(word: String) {

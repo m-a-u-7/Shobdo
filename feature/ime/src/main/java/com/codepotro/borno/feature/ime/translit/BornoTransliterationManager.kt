@@ -122,20 +122,61 @@ open class GenericTransliterationManager(
     }
 
     /**
+     * Appends raw Roman/input characters to the buffer without updating InputConnection yet,
+     * allowing the caller to display the top-ranked candidate atomically via [setDisplayedComposing].
+     */
+    fun appendRawInput(char: String): Boolean {
+        if (!NativeEngine.isTransliterationAvailable(layoutId)) return false
+        inputConnectionProvider() ?: return false
+        buffer.append(char)
+        isTransliterationDirty = true
+        return true
+    }
+
+    /**
+     * Deletes the last raw Roman code point from [buffer]. Clears composing text immediately
+     * when [buffer] becomes empty; otherwise marks transliteration dirty for re-decoding.
+     */
+    fun deleteRawInput(): Boolean {
+        if (!isComposing) return false
+        val ic = inputConnectionProvider() ?: return false
+        if (buffer.isNotEmpty()) {
+            val codePoint = buffer.codePointBefore(buffer.length)
+            val charCount = Character.charCount(codePoint)
+            buffer.delete(buffer.length - charCount, buffer.length)
+        }
+        if (buffer.isEmpty()) {
+            cachedTransliteration = ""
+            isTransliterationDirty = false
+            ic.setComposingText("", 1)
+            ic.finishComposingText()
+        } else {
+            isTransliterationDirty = true
+        }
+        return true
+    }
+
+    /**
+     * Projects [displayText] into the editor composing span while keeping the raw Roman [buffer] intact
+     * (Gboard Section 3.1/4 mechanism).
+     */
+    fun setDisplayedComposing(displayText: String) {
+        val ic = inputConnectionProvider() ?: return
+        cachedTransliteration = displayText
+        isTransliterationDirty = false
+        ic.setComposingText(displayText, 1)
+    }
+
+    /**
      * Restores a raw Latin composing buffer after undoing an auto-correction via Backspace.
      */
     fun restoreRawInput(raw: String) {
         val ic = inputConnectionProvider() ?: return
         buffer.clear()
         buffer.append(raw)
-        val literal = if (NativeEngine.isTransliterationAvailable(layoutId)) {
-            NativeEngine.transliterateSafe(layoutId, raw)
-        } else {
-            raw
-        }
-        cachedTransliteration = literal
+        cachedTransliteration = raw
         isTransliterationDirty = false
-        ic.setComposingText(literal, 1)
+        ic.setComposingText(raw, 1)
     }
 
     override fun finishComposing() {
